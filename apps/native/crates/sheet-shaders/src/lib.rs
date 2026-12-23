@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod direct;
 pub mod glsl;
 pub mod gpu;
 pub mod player;

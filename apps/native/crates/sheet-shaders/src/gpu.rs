@@ -143,8 +143,8 @@ impl Target {
 pub struct Draw<'a> {
     shader: &'a Shader,
     params: &'a Params,
-    pixels: (u32, u32),
-    scale: f32,
+    pub(crate) pixels: (u32, u32),
+    pub(crate) scale: f32,
     seconds: f32,
 }
 
@@ -197,6 +197,12 @@ impl Renderer {
     fn noise(&mut self) -> &(wgpu::TextureView, wgpu::Sampler, f32) {
         let (device, queue) = (&self.device, &self.queue);
         self.noise.get_or_insert_with(|| {
+            paper_noise(device, queue)
+        })
+    }
+}
+
+pub(crate) fn paper_noise(device: &wgpu::Device, queue: &wgpu::Queue) -> (wgpu::TextureView, wgpu::Sampler, f32) {
             let img = image::load_from_memory(include_bytes!("../data/noise.png")).map(|i| i.to_rgba8()).unwrap_or_else(|_| image::RgbaImage::new(1, 1));
             let (w, h) = img.dimensions();
             let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
@@ -224,9 +230,9 @@ impl Renderer {
                 ..Default::default()
             });
             (tex.create_view(&Default::default()), sampler, w as f32 / h.max(1) as f32)
-        })
-    }
+}
 
+impl Renderer {
     fn compile(&mut self, shader: &Shader) -> Result<Program, String> {
         let r = glsl::rewrite(crate::vertex_source(), &shader.fragment).map_err(|e| e.to_string())?;
         let noise_aspect = if r.samples_noise || shader.noise { self.noise().2 } else { 1.0 };
@@ -436,7 +442,7 @@ fn unpremultiply(rgba: &mut [u8]) {
 }
 
 /// Waits on a future that wgpu resolves synchronously on native backends.
-fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
+pub(crate) fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut f = std::pin::pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
