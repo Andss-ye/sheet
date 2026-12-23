@@ -122,7 +122,7 @@ pub struct Paint<'a> {
     pub styled: &'a StyledTree,
     pub doc: &'a Document,
     pub scale: f32,
-    /// Pixels for shaders, by node ID.
+    /// Shader content by node ID (live GPU slots or capture pixels).
     pub media: &'a dyn Media,
     pub images: &'a crate::Images,
     /// A subtree drawn separately by the editor during a drag.
@@ -132,6 +132,10 @@ pub struct Paint<'a> {
 /// The current frame of a box with dedicated rendering.
 pub trait Media {
     fn frame(&self, node: &str) -> Option<rune::Pixels>;
+
+    fn effect(&self, _node: &str) -> Option<u32> {
+        None
+    }
 }
 
 /// No media: shader boxes draw as their CSS alone.
@@ -1287,8 +1291,17 @@ pub fn in_paint_order<'a>(layout: &Layout, styled: &StyledTree, kids: &'a [usize
     Cow::Owned(sorted)
 }
 
-fn media_layer(px: rune::Pixels, w: f32, h: f32, radii: [f32; 4]) -> El {
-    el().absolute(0.0, 0.0).size(w, h).clip_corners(radii).child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill))
+fn media_layer(media: &dyn Media, id: &str, w: f32, h: f32, radii: [f32; 4]) -> Option<El> {
+    if let Some(mark) = media.effect(id) {
+        return Some(shader_layer(mark, w, h, radii));
+    }
+    let px = media.frame(id)?;
+    Some(el().absolute(0.0, 0.0).size(w, h).clip_corners(radii).child(el().size(w, h).pixels_fit(&px, rune::SurfaceFit::Fill)))
+}
+
+/// Rounded shader output is masked by the GPU hook; an effect scissor alone is rectangular.
+pub fn shader_layer(mark: u32, w: f32, h: f32, radii: [f32; 4]) -> El {
+    rune::effect(mark).absolute(0.0, 0.0).size(w, h).effect_data(radii)
 }
 
 fn outside(b: &LaidBox, [left, top, right, bottom]: [f32; 4]) -> bool {
@@ -1381,7 +1394,7 @@ impl Paint<'_> {
         let recurse = depth == 0
             || legible_text_wrapper
             || (sw >= 10.0 && sh >= 10.0 && (depth < 2 || lod > 0.15 || (sw >= 18.0 && sh >= 18.0)));
-        let media = id.and_then(|id| self.media.frame(id));
+        let media = id.and_then(|id| media_layer(self.media, id, w, h, corners(s, w, h)));
         let fill = (!b.anonymous && s.background_color.is_visible()).then(|| color(s.background_color));
         let sides = [s.border.top, s.border.right, s.border.bottom, s.border.left];
         let widths = sides.map(|side| side.used_width());
@@ -1450,8 +1463,8 @@ impl Paint<'_> {
                 }
             }
         }
-        if let Some(px) = media {
-            e = e.child(media_layer(px, w, h, radii));
+        if let Some(media) = media {
+            e = e.child(media);
         }
         if has_svg {
             let Leaf::Svg(shape, _) = svg(self.styled, b) else { unreachable!() };
@@ -1499,7 +1512,7 @@ impl Paint<'_> {
             Some(frame) => frame.next(i)?,
             None => Op::new(self.doc, self.styled, self.layout, i),
         };
-        let media = id.and_then(|id| self.media.frame(id));
+        let media = id.and_then(|id| media_layer(self.media, id, w, h, corners(s, w, h)));
         let base = || {
             let e = el().absolute(rect[0], rect[1]).size(w.max(0.0), h.max(0.0));
             match id {
@@ -1528,10 +1541,10 @@ impl Paint<'_> {
                 let Content::Text(run) = &child.content else { return None };
                 let [tx, ty, tw, th] = child.rect;
                 let text = text_el(text, run, tw, th, self.scale);
-                let text = if let Some(px) = media {
+                let text = if let Some(media) = media {
                     let radii = corners(s, w, h);
                     let e = if radii.iter().any(|r| *r > 0.0) { base().corners(radii) } else { base() };
-                    e.child(media_layer(px, w, h, radii)).child(text.absolute(tx - x, ty - y))
+                    e.child(media).child(text.absolute(tx - x, ty - y))
                 } else {
                     text.key(id.to_owned()).absolute(tx - parent[0], ty - parent[1])
                 };
@@ -1584,8 +1597,8 @@ impl Paint<'_> {
                 }
             }
         }
-        if let Some(px) = media {
-            e = e.child(media_layer(px, w, h, radii));
+        if let Some(media) = media {
+            e = e.child(media);
         }
         if let Some(leaf) = group.leaf {
             match *leaf {
