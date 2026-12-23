@@ -211,6 +211,8 @@ pub struct Editor {
     /// Draws the shaders on screen; its frames are what the canvas shows for them.
     pub player: sheet_shaders::Player,
     pub shader_frames: sheet_render::Frames,
+    #[cfg(target_os = "macos")]
+    pub(crate) native_shaders: crate::shader_surface::Shaders,
     pub(crate) frame_cache: crate::frame_cache::FrameCache,
     /// Decoded images, shared with the app; `images_seen` is the generation laid out last.
     pub images: sheet_render::Images,
@@ -895,6 +897,8 @@ impl Editor {
             icon_filter: IconFilter::All,
             player,
             shader_frames: sheet_render::Frames::default(),
+            #[cfg(target_os = "macos")]
+            native_shaders: Default::default(),
             frame_cache: Default::default(),
             images_seen,
             layout_awaits,
@@ -1064,6 +1068,10 @@ impl Editor {
             }
         }
         self.shader_plan = Some((self.version, gallery, plan));
+        #[cfg(target_os = "macos")]
+        if crate::shader_surface::enabled() {
+            self.native_shaders.take_nodes(&mut jobs);
+        }
         self.shader_frames = self.player.set_jobs(jobs);
     }
 
@@ -2294,6 +2302,8 @@ impl Editor {
         self.agent_motion.land();
         self.parked = true;
         self.shader_plan = None;
+        #[cfg(target_os = "macos")]
+        self.native_shaders.clear();
         if !self.shader_frames.is_empty() {
             self.shader_frames = sheet_render::Frames::default();
             self.canvas_gen += 1;

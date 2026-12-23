@@ -56,6 +56,8 @@ mod updates;
 mod update_toast;
 mod sound;
 mod lens;
+#[cfg(target_os = "macos")]
+mod shader_surface;
 mod theme;
 mod variables;
 mod widgets;
@@ -1496,6 +1498,12 @@ fn main() {
     // On macOS, chrome over Sheet's own content is liquid glass drawn in the window.
     let app = if lens::ON && settings::LIQUID_GLASS_SETTING {
         app.compositor(lens::GlassCompositor::default())
+    } else {
+        app
+    };
+    #[cfg(target_os = "macos")]
+    let app = if shader_surface::enabled() {
+        app.compositor(shader_surface::Producer::default())
     } else {
         app
     };

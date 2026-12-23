@@ -5,6 +5,9 @@ license.workspace = true
 version.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+rune = { workspace = true }
+rune-objc = { git = "https://github.com/Andss-ye/rune", rev = "7815041ade6c5f72511a5e21113566a881b2fc68", features = ["io-surface"] }
+sheet-shaders = { workspace = true }
 libc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSVisualEffectView", "NSGraphics"] }

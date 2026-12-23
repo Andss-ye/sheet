@@ -111,6 +111,7 @@ pub struct Renderer {
     pub(super) lifetime: std::sync::Arc<()>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    format: wgpu::TextureFormat,
     programs: HashMap<String, CachedProgram>,
     target: Option<Target>,
     noise: Option<(wgpu::TextureView, wgpu::Sampler, f32)>,
@@ -149,6 +150,8 @@ pub struct Draw<'a> {
 }
 
 impl<'a> Draw<'a> {
+    pub fn pixel_size(&self) -> (u32, u32) { self.pixels }
+
     pub fn new(shader: &'a Shader, params: &'a Params, size: (f32, f32), scale: f32, seconds: f32) -> Self {
         let mut scale = if scale.is_finite() && scale > 0.0 { scale } else { 0.25 };
         let (w, h) = (size.0.max(1.0), size.1.max(1.0));
@@ -183,6 +186,10 @@ pub struct Frame {
 
 impl Renderer {
     pub fn new(gpu: &Gpu) -> Renderer {
+        Self::for_target(&gpu.device, &gpu.queue, OFFSCREEN_FORMAT)
+    }
+
+    pub fn for_target(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         // Offscreen page captures can compile Paper shaders before a Rune window exists.
         wgpu::register_wgsl_compiler();
         Renderer {
@@ -190,7 +197,7 @@ impl Renderer {
             lifetime: Default::default(),
             #[cfg(test)]
             submissions: 0,
-            device: gpu.device.clone(), queue: gpu.queue.clone(), programs: HashMap::new(), target: None, noise: None,
+            device: device.clone(), queue: queue.clone(), format, programs: HashMap::new(), target: None, noise: None,
         }
     }
 
@@ -265,7 +272,7 @@ impl Renderer {
                 module: &fs,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: OFFSCREEN_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format: self.format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -309,6 +316,7 @@ impl Renderer {
     }
 
     pub(crate) fn submit(&mut self, draws: &[Draw<'_>]) -> impl ExactSizeIterator<Item = Result<Frame, RenderError>> {
+        debug_assert_eq!(self.format, OFFSCREEN_FORMAT);
         let draws = &draws[..Draw::batch_len(draws)];
         let (width, height) = draws[0].pixels;
         let mut target = self.target.take().filter(|t| (t.surface.width, t.surface.height) == (width, height))
@@ -316,7 +324,7 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut frames = [const { Err(RenderError::Readback) }; MAX_BATCH];
         for (i, &draw) in draws.iter().enumerate() {
-            frames[i] = self.encode(draw, &target.surface, &mut encoder).map(|()| {
+            frames[i] = self.encode(draw, &target.surface.view, &mut encoder).map(|()| {
                 while target.slots.len() <= i {
                     target.slots.push(Readback::new(&self.device, "sheet shader readback", width, height, 4));
                 }
@@ -352,7 +360,7 @@ impl Renderer {
         frames.into_iter().take(draws.len())
     }
 
-    fn encode(&mut self, draw: Draw<'_>, target: &Offscreen, encoder: &mut wgpu::CommandEncoder) -> Result<(), RenderError> {
+    pub fn encode(&mut self, draw: Draw<'_>, target: &wgpu::TextureView, encoder: &mut wgpu::CommandEncoder) -> Result<(), RenderError> {
         let Draw { shader, params, pixels: (pw, ph), scale, seconds } = draw;
         let program = match self.programs.get_mut(&shader.name) {
             Some(p) if std::ptr::eq(p.definition.as_ref(), shader) => &mut p.result,
@@ -394,7 +402,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("paper shader"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.view,
+                    view: target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },

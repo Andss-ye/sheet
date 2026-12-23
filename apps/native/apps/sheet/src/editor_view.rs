@@ -1990,7 +1990,13 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         Gesture::Moving { id, .. } | Gesture::Reordering { id, .. } if ed.nested_instance(id) => Some(id.as_str()),
         _ => None,
     };
-    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted, scale };
+    #[cfg(target_os = "macos")]
+    let native = crate::shader_surface::Media { shaders: &ed.native_shaders, fallback: &ed.shader_frames };
+    #[cfg(target_os = "macos")]
+    let media = &native;
+    #[cfg(not(target_os = "macos"))]
+    let media = &ed.shader_frames;
+    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media, images: &ed.images, skip: lifted, scale };
     let selected_root = selected.as_deref().and_then(|s| ed.top_root(&layout, s));
     let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
     let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));

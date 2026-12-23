@@ -8,6 +8,8 @@ mod workers;
 pub use workers::*;
 mod watch;
 pub use watch::{FileWatch, existing_sheet_readers, process_start};
+mod shader_surface;
+pub use shader_surface::ShaderSurface;
 
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
