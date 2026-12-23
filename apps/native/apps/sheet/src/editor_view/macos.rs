@@ -21,13 +21,26 @@ pub(super) fn ablate(category: &str) -> bool {
     #[cfg(all(feature = "tooling", target_arch = "aarch64"))]
     {
         static CATEGORY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-        CATEGORY.get_or_init(|| std::env::var("SHEET_BENCH_ABLATE").ok()).as_deref() == Some(category)
+        CATEGORY.get_or_init(|| std::env::var("SHEET_BENCH_ABLATE").ok())
+            .as_deref().is_some_and(|value| ablation_contains(value, category))
     }
     #[cfg(not(all(feature = "tooling", target_arch = "aarch64")))]
     {
         let _ = category;
         false
     }
+}
+
+#[cfg(any(test, all(feature = "tooling", target_arch = "aarch64")))]
+fn ablation_contains(value: &str, category: &str) -> bool {
+    value.split(',').map(str::trim).any(|name| name == "all" || name == category)
+}
+
+pub(super) fn ablation_marker(t: &Theme, ed: &Editor) -> Option<El> {
+    ["dots", "world", "overlay", "chrome", "shadow"].into_iter().all(ablate).then(|| {
+        el().key("canvas/ablation-marker").absolute(16., 16.).size(4., 4.)
+            .fill(t.dot).live_offset(&ed.dot_offset).pixel_snap_offset(false).inert().a11y_hidden()
+    })
 }
 
 pub(super) fn without_chrome(element: El) -> El {
@@ -335,6 +348,19 @@ mod tests {
     use super::*;
     use crate::ThemeChoice;
     use crate::editor::Tool;
+
+    #[test]
+    fn ablations_accept_single_names_lists_and_all() {
+        assert!(ablation_contains("dots", "dots"));
+        assert!(!ablation_contains("dots", "world"));
+        assert!(ablation_contains("dots, world", "world"));
+        assert!(!ablation_contains("dots, world", "chrome"));
+        assert!(!ablation_contains("worldly", "world"));
+        assert!(!ablation_contains("", "world"));
+        for category in ["dots", "world", "overlay", "chrome", "shadow"] {
+            assert!(ablation_contains("all", category));
+        }
+    }
 
     fn editor(size: (f32, f32)) -> rune::Runtime<App> {
         let mut app = App::init_at(":memory:".into(), true);

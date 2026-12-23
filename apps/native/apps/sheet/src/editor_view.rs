@@ -2328,7 +2328,8 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let world = world.instant_changes();
     #[cfg(target_os = "macos")]
     let surface = surface.children((!macos::ablate("world")).then_some(world))
-        .children((!macos::ablate("overlay")).then(|| overlay(t, ed, scale)));
+        .children((!macos::ablate("overlay")).then(|| overlay(t, ed, scale)))
+        .children(macos::ablation_marker(t, ed));
     #[cfg(not(target_os = "macos"))]
     let surface = surface.child(world).child(overlay(t, ed, scale));
     surface
