@@ -7,12 +7,13 @@
 //! the glass is, how much it leans toward its own shade (so text on it stays readable) and
 //! which grey that shade is. Other platforms never mount a slot and keep their flat chrome.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::compose::{Compositor, DeviceKey, EffectSlot, Frame};
+use rune::el::{KeyedWake, KeyedWakeOp};
 use rune::render::{EffectPhase, EffectSite};
 use rune::wgpu;
-use rune::{El, effect};
+use rune::{El, WakeKey, effect};
 use rune_fx::{Fx, FxFrame, FxOptions, FxRenderer, FxSlot, LensParams, Shape, rgb};
 
 use crate::App;
@@ -109,7 +110,7 @@ fn shape(slot: &EffectSlot<'_>) -> Shape {
 pub struct SheetCompositor {
     glass: bool,
     start: Instant,
-    animated: bool,
+    shader_pace: ShaderPace,
     shaders: sheet_shaders::direct::Renderer,
     key: Option<(DeviceKey, wgpu::TextureFormat)>,
     fx: Option<FxRenderer>,
@@ -117,39 +118,22 @@ pub struct SheetCompositor {
 
 impl SheetCompositor {
     pub fn new(glass: bool) -> Self {
-        Self { glass, start: Instant::now(), animated: false, shaders: Default::default(), key: None, fx: None }
-    }
-}
-
-impl Compositor<App> for SheetCompositor {
-    fn animating(&self) -> bool {
-        self.animated
+        Self { glass, start: Instant::now(), shader_pace: ShaderPace::Idle, shaders: Default::default(), key: None, fx: None }
     }
 
-    fn draws_own(&self) -> bool {
-        false
-    }
-
-    fn release_gpu(&mut self) {
-        self.animated = false;
-        self.key = None;
-        self.fx = None;
-        self.shaders = Default::default();
-    }
-
-    fn render(&mut self, frame: &mut Frame<'_, App>) {
+    fn draw(&mut self, frame: &mut Frame<'_, App>) -> bool {
         let key = (frame.device_key(), frame.format);
         if self.key != Some(key) {
             self.fx = None;
             self.shaders = Default::default();
             self.key = Some(key);
         }
-        self.animated = false;
+        let mut animated = false;
         self.shaders.begin_frame();
         if frame.rt.effect_slots().next().is_none() {
             self.shaders.end_prepare();
             frame.draw_ui();
-            return;
+            return false;
         }
         frame.prepare_ui();
         let (device, queue, size, format) = (frame.device, frame.queue, frame.size, frame.format);
@@ -168,7 +152,6 @@ impl Compositor<App> for SheetCompositor {
         let editor = rt.state.editor();
         let elapsed = self.start.elapsed().as_secs_f32();
         let shaders = &mut self.shaders;
-        let animated = &mut self.animated;
         let input_for = |mark, data| {
             let mut input = editor.and_then(|ed| ed.live_shaders.input(mark, data))
                 .or_else(|| crate::shader_view::gallery_input(mark, data))?;
@@ -183,12 +166,12 @@ impl Compositor<App> for SheetCompositor {
         shaders.end_prepare();
         let mut draw_shader = |pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>| {
             if let Some(input) = input_for(site.mark, site.data) {
-                *animated |= shaders.draw(device, pass, site, &input);
+                animated |= shaders.draw(device, pass, site, &input);
             }
         };
         if layers.is_empty() {
             frame.ui.draw_with(frame.encoder, frame.target, clear, &mut draw_shader);
-            return;
+            return animated;
         }
         let fx = self.fx.get_or_insert_with(|| {
             let mut fx = FxRenderer::new(device, format, FxOptions { dither: true });
@@ -217,5 +200,109 @@ impl Compositor<App> for SheetCompositor {
                 EffectPhase::Draw(pass) => fx.draw_layer_in(pass, site.format, site.origin, k),
             }
         });
+        animated
+    }
+}
+
+const SHADER_WAKE: WakeKey = WakeKey::new(u64::from_be_bytes(*b"shaderfx"));
+const SHADER_PERIOD: Duration = Duration::from_nanos(16_666_667);
+
+#[derive(Clone, Copy)]
+enum ShaderPace {
+    Idle,
+    DisplayLink,
+    Timer(Instant),
+}
+
+impl ShaderPace {
+    fn due(self, now: Instant) -> bool {
+        match self {
+            Self::Idle => false,
+            Self::DisplayLink => true,
+            Self::Timer(at) => now >= at,
+        }
+    }
+
+    fn after_draw(self, animated: bool, paced: bool, now: Instant) -> Self {
+        if !animated { return Self::Idle; }
+        if !paced { return Self::DisplayLink; }
+        let at = match self {
+            Self::Timer(at) if at > now => at,
+            Self::Timer(at) if at + SHADER_PERIOD > now => at + SHADER_PERIOD,
+            _ => now + SHADER_PERIOD,
+        };
+        Self::Timer(at)
+    }
+}
+
+impl Compositor<App> for SheetCompositor {
+    fn animating(&self) -> bool {
+        self.shader_pace.due(Instant::now())
+    }
+
+    fn draws_own(&self) -> bool {
+        false
+    }
+
+    fn release_gpu(&mut self) {
+        self.shader_pace = ShaderPace::Idle;
+        self.key = None;
+        self.fx = None;
+        self.shaders = Default::default();
+    }
+
+    fn render(&mut self, frame: &mut Frame<'_, App>) {
+        let now = Instant::now();
+        let animated = self.draw(frame) && frame.rt.live_visible();
+        let core = frame.rt.core_mut();
+        let clock_start = core.wall_start.filter(|_| cfg!(target_os = "macos") && core.is_window_focused());
+        let previous = self.shader_pace;
+        self.shader_pace = previous.after_draw(animated, clock_start.is_some(), now);
+        // Only this compositor's autonomous wake is delayed; input and UI motion still draw
+        // through Rune as usual. Unfocused playback uses the window's existing frame cap.
+        let op = match (previous, self.shader_pace, clock_start) {
+            (ShaderPace::Timer(old), ShaderPace::Timer(at), _) if old == at => return,
+            (_, ShaderPace::Timer(at), Some(start)) => KeyedWakeOp::At(at.duration_since(start).as_secs_f64()),
+            (ShaderPace::Timer(_), _, _) => KeyedWakeOp::Cancel,
+            _ => return,
+        };
+        core.frame.schedule_keyed_wakes_from(core.now_clock(), [KeyedWake { key: SHADER_WAKE, op }]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shader_timer_keeps_its_cadence_through_input_frames_and_small_delays() {
+        let start = Instant::now();
+        let at = start + SHADER_PERIOD;
+        let waiting = ShaderPace::Idle.after_draw(true, true, start);
+        assert!(!waiting.due(start));
+        assert!(waiting.due(at));
+        let waiting = waiting.after_draw(true, true, start + SHADER_PERIOD / 2);
+        assert!(waiting.due(at));
+        let next = waiting.after_draw(true, true, at + Duration::from_millis(1));
+        assert!(!next.due(at + SHADER_PERIOD / 2));
+        assert!(next.due(at + SHADER_PERIOD));
+    }
+
+    #[test]
+    fn shader_timer_does_not_catch_up_after_a_stall() {
+        let start = Instant::now();
+        let waiting = ShaderPace::Idle.after_draw(true, true, start);
+        let resumed = start + SHADER_PERIOD * 4;
+        let waiting = waiting.after_draw(true, true, resumed);
+        assert!(!waiting.due(resumed));
+        assert!(waiting.due(resumed + SHADER_PERIOD));
+    }
+
+    #[test]
+    fn shader_timer_idles_without_animation_and_leaves_unfocused_pacing_to_rune() {
+        let start = Instant::now();
+        let waiting = ShaderPace::Idle.after_draw(true, true, start);
+        assert!(!waiting.after_draw(false, true, start).due(start + SHADER_PERIOD));
+        assert!(waiting.after_draw(true, false, start).due(start));
     }
 }
