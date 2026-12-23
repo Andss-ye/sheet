@@ -1413,7 +1413,7 @@ fn shaders(t: &Theme) -> El {
         let item = if !cpu_only {
             col().gap(4.0)
                 .child(el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well)
-                    .child(sheet_render::paint::shader_layer(crate::shader_view::gallery_mark(index), w, h, [8.0; 4])))
+                    .child(sheet_render::paint::shader_layer(crate::shader_view::gallery_mark(index), w, h, [0.0; 4])))
                 .child(label(shader.label.clone(), ty::XS, t.muted_fg).w(w).truncate())
         } else {
             row().w_full().h(28.).items_center().px(8.).radius(8.).hover(t.hover).felt()

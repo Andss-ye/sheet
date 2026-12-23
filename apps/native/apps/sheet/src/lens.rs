@@ -145,7 +145,9 @@ impl Compositor<App> for SheetCompositor {
             self.key = Some(key);
         }
         self.animated = false;
+        self.shaders.begin_frame();
         if frame.rt.effect_slots().next().is_none() {
+            self.shaders.end_prepare();
             frame.draw_ui();
             return;
         }
@@ -167,11 +169,22 @@ impl Compositor<App> for SheetCompositor {
         let elapsed = self.start.elapsed().as_secs_f32();
         let shaders = &mut self.shaders;
         let animated = &mut self.animated;
-        let mut draw_shader = |pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>| {
-            let Some(mut input) = editor.and_then(|ed| ed.live_shaders.input(site.mark, site.data))
-                .or_else(|| crate::shader_view::gallery_input(site.mark, site.data)) else { return };
+        let input_for = |mark, data| {
+            let mut input = editor.and_then(|ed| ed.live_shaders.input(mark, data))
+                .or_else(|| crate::shader_view::gallery_input(mark, data))?;
             input.still |= rt.state.headless;
-            *animated |= shaders.draw(device, queue, pass, site, input, elapsed);
+            Some(input)
+        };
+        for slot in rt.effect_slots() {
+            if let Some(input) = input_for(slot.mark, slot.data) {
+                shaders.prepare(device, queue, frame.encoder, slot, &input, elapsed);
+            }
+        }
+        shaders.end_prepare();
+        let mut draw_shader = |pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>| {
+            if let Some(input) = input_for(site.mark, site.data) {
+                *animated |= shaders.draw(device, pass, site, &input);
+            }
         };
         if layers.is_empty() {
             frame.ui.draw_with(frame.encoder, frame.target, clear, &mut draw_shader);

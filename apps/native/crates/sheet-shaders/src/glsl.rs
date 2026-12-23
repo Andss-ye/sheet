@@ -167,10 +167,6 @@ fn split(src: &str) -> Result<Split, RewriteError> {
 
 /// Rewrites Paper's vertex and fragment sources for naga.
 pub fn rewrite(vertex: &str, fragment: &str) -> Result<Rewritten, RewriteError> {
-    rewrite_for_target(vertex, fragment, false)
-}
-
-pub(crate) fn rewrite_for_target(vertex: &str, fragment: &str, direct: bool) -> Result<Rewritten, RewriteError> {
     let vs = split(vertex)?;
     let fs = split(fragment)?;
     let mut block = Block::default();
@@ -184,11 +180,6 @@ pub(crate) fn rewrite_for_target(vertex: &str, fragment: &str, direct: bool) -> 
     if !fs.samplers.is_empty() {
         for s in &fs.samplers {
             block.push(&format!("{s}AspectRatio"), Ty::Float);
-        }
-    }
-    if direct {
-        for name in ["sheet_rect", "sheet_target", "sheet_radii"] {
-            block.push(name, Ty::Vec4);
         }
     }
     block.finish();
@@ -215,30 +206,12 @@ pub(crate) fn rewrite_for_target(vertex: &str, fragment: &str, direct: bool) -> 
         v.push('\n');
     }
 
-    if direct {
-        v.push_str(r#"
-vec4 sheet_position(vec4 pos) {
-    vec2 uv = pos.xy * vec2(0.5, -0.5) + 0.5;
-    vec2 px = sheet_rect.xy + uv * sheet_rect.zw;
-    return vec4(px / sheet_target.xy * vec2(2.0, -2.0) + vec2(-1.0, 1.0), pos.zw);
-}
-"#);
-        v = v.replace("void main()", "void sheet_vertex()");
-        v.push_str("void main() { sheet_vertex(); gl_Position = sheet_position(gl_Position); }\n");
-    }
     for (i, s) in fs.samplers.iter().enumerate() {
         f.push_str(&format!("layout(set = 0, binding = {}) uniform texture2D {s}_t;\n", 1 + 2 * i));
         f.push_str(&format!("layout(set = 0, binding = {}) uniform sampler {s}_s;\n", 2 + 2 * i));
         // The noise texture has one mip. Implicit derivatives force FXC to
         // unroll the nested sampling loops in Voronoi and Dot Orbit.
         f.push_str(&format!("vec4 sheet_sample_{s}(vec2 uv) {{ return textureLod(sampler2D({s}_t, {s}_s), uv, 0.0); }}\n"));
-    }
-    if direct {
-        f.push_str(r#"
-vec4 sheet_frag_coord() {
-    return vec4((gl_FragCoord.xy - sheet_rect.xy) / sheet_rect.zw * u_resolution, gl_FragCoord.zw);
-}
-"#);
     }
     for line in &fs.body {
         let t = line.trim();
@@ -253,34 +226,8 @@ vec4 sheet_frag_coord() {
         for s in &fs.samplers {
             l = l.replace(&format!("texture({s},"), &format!("sheet_sample_{s}("));
         }
-        if direct {
-            l = l.replace("gl_FragCoord", "sheet_frag_coord()").replace("void main()", "void sheet_fragment()");
-        }
         f.push_str(&l);
         f.push('\n');
-    }
-    if direct {
-        f.push_str(r#"
-void main() {
-    sheet_fragment();
-    if (sheet_target.z != 0.0 && fragColor.a > 0.0) {
-        vec3 c = clamp(fragColor.rgb / fragColor.a, 0.0, 1.0);
-        vec3 linear = mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
-        fragColor.rgb = linear * fragColor.a;
-    }
-    vec2 half_size = sheet_rect.zw * 0.5;
-    vec2 pt = gl_FragCoord.xy - sheet_rect.xy - half_size;
-    float radius = pt.y < 0.0
-        ? (pt.x < 0.0 ? sheet_radii.x : sheet_radii.y)
-        : (pt.x < 0.0 ? sheet_radii.w : sheet_radii.z);
-    if (radius > 0.0) {
-        vec2 d = abs(pt) - half_size + radius;
-        float edge = length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0) - radius;
-        fragColor *= clamp(0.5 - edge, 0.0, 1.0);
-    }
-    fragColor *= sheet_target.w;
-}
-"#);
     }
     Ok(Rewritten { vertex: v, fragment: f, block, samples_noise: !fs.samplers.is_empty() })
 }
