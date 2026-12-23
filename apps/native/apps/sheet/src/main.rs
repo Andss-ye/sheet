@@ -1501,6 +1501,8 @@ fn main() {
     };
     #[cfg(target_os = "macos")]
     let app = menu::install_file_menu(app);
+    #[cfg(all(target_os = "macos", feature = "tooling"))]
+    let app = app.retain_large_damage(std::env::var_os("SHEET_BENCH_RETAIN_LARGE_DAMAGE").is_some_and(|value| value == "1"));
     #[cfg(target_os = "macos")]
     let app = window_haptics::install(app);
     #[cfg(any(target_os = "windows", target_os = "linux"))]
