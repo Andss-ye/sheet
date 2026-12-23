@@ -18,6 +18,20 @@ pub use record::DisplayLists;
 pub(crate) use record::Layer;
 use record::{Frame, Leaf, Op, Text};
 
+fn ablate(category: &str) -> bool {
+    #[cfg(all(feature = "tooling", target_os = "macos", target_arch = "aarch64"))]
+    {
+        static ARMS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        ARMS.get_or_init(|| std::env::var("SHEET_BENCH_ABLATE").ok())
+            .as_deref().is_some_and(|arms| arms.split(',').any(|arm| arm.trim() == category))
+    }
+    #[cfg(not(all(feature = "tooling", target_os = "macos", target_arch = "aarch64")))]
+    {
+        let _ = category;
+        false
+    }
+}
+
 /// The transform the canvas painter applies to a laid-out box and its subtree: the CSS
 /// `transform` list composed into one 2×3 matrix about `transform-origin`.
 pub struct BoxTransform {
@@ -492,6 +506,10 @@ pub(crate) fn background_layer(img: &Image, s: &ComputedStyle, w: f32, h: f32, s
 }
 
 fn draw_layer(layer: Layer, s: &ComputedStyle, w: f32, h: f32, radii: [f32; 4], images: &crate::Images) -> Option<El> {
+    if ablate(if matches!(layer, Layer::Image(..)) { "images" } else { "fills" }) {
+        return None;
+    }
+    let radii = paint_radii(radii);
     let base = el().absolute(0.0, 0.0).size(w, h).corners(radii);
     match layer {
         Layer::Linear(angle, st, None, _) => Some(base.linear_gradient(angle, st)),
@@ -1241,6 +1259,9 @@ fn svg(styled: &StyledTree, b: &LaidBox) -> Leaf {
 }
 
 fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
+    if ablate("text") {
+        return el().size(w, h);
+    }
     let width = if run.wrap { crate::text_host::paint_width(w, scale) } else { w };
     let mut t = rich(run.text.clone(), text.spans).font(text.font).color(text.ink).w(width).h(h)
         .span_styles(text.styles).span_boxes(text.boxes);
@@ -1264,6 +1285,10 @@ fn text_el(text: Text, run: &TextRun, w: f32, h: f32, scale: f32) -> El {
         return painted;
     }
     t
+}
+
+fn paint_radii(radii: [f32; 4]) -> [f32; 4] {
+    if ablate("edges") { [0.0; 4] } else { radii }
 }
 
 /// Paint order among siblings: in-flow boxes, then positioned ones by `z-index`.
@@ -1410,23 +1435,23 @@ impl Paint<'_> {
         if let Some(id) = id {
             e = e.key(id.to_owned());
         }
-        let radii = corners(s, w, h);
+        let radii = paint_radii(corners(s, w, h));
         let clips = s.overflow_x != sheet_css::style::Overflow::Visible
             || s.overflow_y != sheet_css::style::Overflow::Visible;
         if !b.anonymous {
             if radii.iter().any(|r| *r > 0.0) {
                 e = e.corners(radii);
             }
-            if let Some(ink) = fill {
+            if !ablate("fills") && let Some(ink) = fill {
                 e = e.fill(ink);
             }
-            if let Some((widths, ink)) = border {
+            if !ablate("edges") && let Some((widths, ink)) = border {
                 e = e.border_sides(widths, ink);
             }
             if s.opacity < 0.999 {
                 e = if children.is_empty() && !has_svg { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
             }
-            if depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
+            if !ablate("effects") && depth == 0 && lod > 0.15 && let Some(fx) = s.effects.as_deref() {
                 for sh in &fx.shadows {
                     e = e.box_shadow(Shadow {
                         x: sh.x, y: sh.y, blur: sh.blur, spread: sh.spread,
@@ -1434,7 +1459,7 @@ impl Paint<'_> {
                     });
                 }
             }
-            if clips && !children.is_empty() {
+            if !ablate("edges") && clips && !children.is_empty() {
                 e = e.clip_corners(radii);
             }
             if has_bg_layers && let Some(fx) = s.effects.as_deref() {
@@ -1450,13 +1475,13 @@ impl Paint<'_> {
                 }
             }
         }
-        if let Some(px) = media {
+        if !ablate("images") && let Some(px) = media {
             e = e.child(media_layer(px, w, h, radii));
         }
         if has_svg {
             let Leaf::Svg(shape, _) = svg(self.styled, b) else { unreachable!() };
             e = e.child(el().absolute(0.0, 0.0).size(w, h).shape(shape));
-        } else if let Content::Image { src } = &b.content {
+        } else if !ablate("images") && let Content::Image { src } = &b.content {
             let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
             e = e.child(match self.images.get(src) {
                 Some((px, natural)) => {
@@ -1516,7 +1541,7 @@ impl Paint<'_> {
                     return Some(text.absolute(rect[0], rect[1]));
                 }
                 let mut e = base();
-                for (x, y, blur, shadow) in shadows {
+                for (x, y, blur, shadow) in shadows.into_iter().filter(|_| !ablate("effects")) {
                     let shadow = text_el(shadow, run, w, h, self.scale);
                     e = e.child(el().absolute(x, y).size(w, h).blur(blur).child(shadow));
                 }
@@ -1528,8 +1553,8 @@ impl Paint<'_> {
                 let Content::Text(run) = &child.content else { return None };
                 let [tx, ty, tw, th] = child.rect;
                 let text = text_el(text, run, tw, th, self.scale);
-                let text = if let Some(px) = media {
-                    let radii = corners(s, w, h);
+                let text = if !ablate("images") && let Some(px) = media {
+                    let radii = paint_radii(corners(s, w, h));
                     let e = if radii.iter().any(|r| *r > 0.0) { base().corners(radii) } else { base() };
                     e.child(media_layer(px, w, h, radii)).child(text.absolute(tx - x, ty - y))
                 } else {
@@ -1544,27 +1569,27 @@ impl Paint<'_> {
             Op::Group(group) => group,
         };
         let mut e = base();
-        let radii = group.radii;
+        let radii = paint_radii(group.radii);
         if !b.anonymous {
             if radii.iter().any(|r| *r > 0.0) {
                 e = e.corners(radii);
             }
-            if let Some(ink) = group.fill {
+            if !ablate("fills") && let Some(ink) = group.fill {
                 e = e.fill(ink);
             }
-            if let Some((widths, ink, dash)) = group.border {
+            if !ablate("edges") && let Some((widths, ink, dash)) = group.border {
                 e = e.border_sides(widths, ink);
                 if let Some(d) = dash {
                     e = e.border_dash(d, d);
                 }
             }
-            for shadow in group.shadows {
+            for shadow in group.shadows.into_iter().filter(|_| !ablate("effects")) {
                 e = e.box_shadow(shadow);
             }
             if s.opacity < 0.999 {
                 e = if b.children.is_empty() && !matches!(b.content, Content::Svg) { e.opacity(s.opacity) } else { e.layer_opacity(s.opacity) };
             }
-            if let Some(fx) = s.effects.as_deref() {
+            if !ablate("effects") && let Some(fx) = s.effects.as_deref() {
                 if fx.filter_blur > 0.0 {
                     e = e.blur(fx.filter_blur);
                 }
@@ -1575,7 +1600,7 @@ impl Paint<'_> {
                     e = e.backdrop_blur(fx.backdrop_blur);
                 }
             }
-            if group.clips {
+            if !ablate("edges") && group.clips {
                 e = e.clip_corners(radii);
             }
             for layer in group.layers {
@@ -1584,14 +1609,14 @@ impl Paint<'_> {
                 }
             }
         }
-        if let Some(px) = media {
+        if !ablate("images") && let Some(px) = media {
             e = e.child(media_layer(px, w, h, radii));
         }
         if let Some(leaf) = group.leaf {
             match *leaf {
                 Leaf::Svg(shape, shadows) => {
                     let mut svg = el().size(w, h);
-                    for (x, y, alpha, blur, path) in shadows {
+                    for (x, y, alpha, blur, path) in shadows.into_iter().filter(|_| !ablate("effects")) {
                         svg = svg.child(el().absolute(x, y).size(w, h).shape(path).layer_opacity(alpha).blur(blur));
                     }
                     e = e.child(svg.child(el().absolute(0.0, 0.0).size(w, h).shape(shape)).absolute(0.0, 0.0));
@@ -1601,7 +1626,7 @@ impl Paint<'_> {
                     e = e.child(text_el(text, run, inner, line, self.scale).absolute(left, top));
                 }
             }
-        } else if let Content::Image { src } = &b.content {
+        } else if !ablate("images") && let Content::Image { src } = &b.content {
             let frame = el().absolute(0.0, 0.0).size(w, h).clip_corners(radii);
             e = e.child(match self.images.get(src) {
                 Some((px, natural)) => {
@@ -1626,7 +1651,7 @@ impl Paint<'_> {
             }
         }
         let wrapper = id.and_then(live);
-        if !b.anonymous && wrapper.is_none() && !b.unclipped_svg
+        if !ablate("effects") && !b.anonymous && wrapper.is_none() && !b.unclipped_svg
             && s.effects.as_deref().is_some_and(|fx| fx.filter_blur > 0.0 && fx.backdrop_blur <= 0.0)
             && b.children.iter().all(|&child| {
                 let [left, top, right, bottom] = self.layout.boxes[child].paint_bounds;

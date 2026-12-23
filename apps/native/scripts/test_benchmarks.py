@@ -23,9 +23,34 @@ def load_script(name):
 driver = load_script("mcp-load")
 bench = load_script("bench-native")
 canvas = load_script("bench-canvas-gpu")
+power = load_script("reduce-gpu-power")
 
 
 class CanvasSummaryTests(unittest.TestCase):
+    def test_whole_frame_batch_rejects_partial_and_empty_runs(self):
+        canvas.validate_whole_frames(dict(frames=4, full_redraws=4, damage_reasons={"whole frames": 4}))
+        for frames, full in [(4, 3), (0, 0)]:
+            with self.assertRaisesRegex(RuntimeError, f"{full}/{frames} full redraws"):
+                canvas.validate_whole_frames(dict(frames=frames, full_redraws=full))
+        with self.assertRaisesRegex(RuntimeError, "Retained pose frames"):
+            canvas.validate_whole_frames(dict(frames=4, full_redraws=4, damage_reasons={"retained pose": 4}))
+
+    def test_power_windows_keep_failed_runs_and_use_the_same_samples_for_each_metric(self):
+        log = "".join(
+            f"*** Sampled system activity (Wed Dec 23 17:49:{sec:02} 2026 -0500) ***\n"
+            f"GPU Power: {mw} mW\nGPU HW active frequency: {mhz} MHz\nGPU idle residency: {idle}%\n"
+            for sec, mw, mhz, idle in [(16, 200, 500, 22), (17, 70, 200, 30),
+                                        (18, 90, 300, 10), (19, 300, 550, 20)]
+        )
+        times = ("start test 2026-12-23T17:49:16.000000-05:00\nend test 17:49:18\n"
+                 "FAIL occluded\n")
+        self.assertEqual(list(power.reduce(log, times)), [
+            dict(run="test", valid=True, samples=2, power_mw=80, active_mhz=250, idle_pct=20),
+            dict(run="occluded", valid=False),
+        ])
+        self.assertEqual(next(power.reduce(log, times, 1)),
+                         dict(run="test", valid=True, samples=1, power_mw=90, active_mhz=300, idle_pct=10))
+
     def test_drawable_sizes_whole_reasons_and_metal_time_use_active_interval(self):
         frame = dict.fromkeys(canvas.STAGES, None)
         rows = [

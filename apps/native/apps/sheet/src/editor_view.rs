@@ -2032,7 +2032,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     };
     // Only cache frames into offscreen textures when the visible set fits inside Rune's
     // layer cache budget; caching hundreds of zoomed-out frames thrashes GPU memory.
-    let allow_cache = lod.is_none() && visible.len() <= 24;
+    let allow_cache = lod.is_none() && visible.len() <= 24 && !macos::ablate("layers");
     let allow_raster = raster_allowed && ed.frame_cache.enabled() && allow_cache
         && playing.is_none() && ed.motion_frame.is_none();
     let raster_scale = frame_cache::zoom_tier(effective_zoom) * scale;

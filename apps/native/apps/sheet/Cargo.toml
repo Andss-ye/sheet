@@ -37,7 +37,7 @@ tempfile = "3"
 
 [features]
 # Rune's headless tooling (--snap, --script, --trace) in release builds, for profiling.
-tooling = ["rune/tooling"]
+tooling = ["rune/tooling", "sheet-render/tooling"]
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

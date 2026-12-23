@@ -33,7 +33,8 @@ pub(super) fn ablate(category: &str) -> bool {
 
 #[cfg(any(test, all(feature = "tooling", target_arch = "aarch64")))]
 fn ablation_contains(value: &str, category: &str) -> bool {
-    value.split(',').map(str::trim).any(|name| name == "all" || name == category)
+    value.split(',').map(str::trim).any(|name| name == category ||
+        (name == "all" && ["dots", "world", "overlay", "chrome", "shadow"].contains(&category)))
 }
 
 pub(super) fn ablation_marker(t: &Theme, ed: &Editor) -> Option<El> {
@@ -354,6 +355,8 @@ mod tests {
         assert!(ablation_contains("dots", "dots"));
         assert!(!ablation_contains("dots", "world"));
         assert!(ablation_contains("dots, world", "world"));
+        assert!(ablation_contains("effects, layers", "layers"));
+        assert!(!ablation_contains("all", "layers"));
         assert!(!ablation_contains("dots, world", "chrome"));
         assert!(!ablation_contains("worldly", "world"));
         assert!(!ablation_contains("", "world"));

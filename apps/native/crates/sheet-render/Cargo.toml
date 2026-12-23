@@ -4,6 +4,9 @@ edition.workspace = true
 license.workspace = true
 version.workspace = true
 
+[features]
+tooling = []
+
 [dependencies]
 sheet-model = { workspace = true }
 sheet-css = { workspace = true }

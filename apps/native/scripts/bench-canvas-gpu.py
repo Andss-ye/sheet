@@ -11,6 +11,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from contextlib import closing
 import ctypes
+from datetime import datetime, timedelta
 import json
 import math
 import os
@@ -297,7 +298,8 @@ def first_frame(window, log, meter):
     raise RuntimeError("No frame log; build Sheet with --features tooling,rune/frame-profile")
 
 
-def run_window(binary, scenario, data, meter, trace=False, *, frontmost=False, active_seconds=5):
+def run_window(binary, scenario, data, meter, trace=False, *, frontmost=False,
+               active_seconds=5, require_whole=False, active_window=None):
     data.mkdir()
     env = dict(os.environ, SHEET_DATA_DIR=str(data), RUNE_DIRS_ROOT=str(data / "rune"),
                SHEET_MCP_ADDR="127.0.0.1:0")
@@ -315,6 +317,8 @@ def run_window(binary, scenario, data, meter, trace=False, *, frontmost=False, a
     env.update(SHEET_SCENE_DESIGN=design, RUNE_OPEN_INACTIVE="1", RUNE_FRAME_LOG=str(log))
     if frontmost:
         env.pop("RUNE_OPEN_INACTIVE")
+    if require_whole:
+        env["RUNE_WHOLE_FRAMES"] = "1"
     with console.open("w") as output:
         window = subprocess.Popen(cmd, env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
@@ -328,7 +332,12 @@ def run_window(binary, scenario, data, meter, trace=False, *, frontmost=False, a
                 meter.wait_until(idle_start)
                 capture_metal(paths["idle"], window.pid)
             else:
+                clock = meter.now()
+                wall = datetime.now().astimezone()
                 active = meter.interval(window.pid, active_start, active_seconds)
+                if active_window is not None:
+                    active_window.extend((wall + timedelta(seconds=(stamp - clock) / NS)).isoformat()
+                                         for stamp in active[:2])
                 idle = meter.interval(window.pid, idle_start, 4)
 
             if window.poll() is not None:
@@ -347,6 +356,8 @@ def run_window(binary, scenario, data, meter, trace=False, *, frontmost=False, a
                 metal = ([json.loads(line) for line in metal_log.read_text().splitlines(keepends=True)
                           if line.endswith("\n")] if metal_log.exists() else None)
                 result = dict(active=summarize(rows, active, metal), idle=summarize(rows, idle, metal))
+                if require_whole:
+                    validate_whole_frames(result["active"])
                 if scenario == "live-shaders-idle" and (not result["active"]["frames"]
                                                         or not result["idle"]["frames"]):
                     raise RuntimeError("Live shaders did not draw; check that Sheet is visible")
@@ -375,6 +386,14 @@ def scenario_list(value):
     return names
 
 
+def validate_whole_frames(active):
+    frames, full = active["frames"], active["full_redraws"]
+    if not frames or frames != full:
+        raise RuntimeError(f"Expected only whole active frames, got {full}/{frames} full redraws")
+    if "retained pose" in active["damage_reasons"]:
+        raise RuntimeError("Retained pose frames are not whole draws")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -386,6 +405,9 @@ def main():
     parser.add_argument("--raw-dir", type=Path, help="keep replay, console and JSONL logs here")
     parser.add_argument("--frontmost", action="store_true", help="activate the Sheet benchmark window")
     parser.add_argument("--active-seconds", type=int, default=5, help="active sample length (default: 5)")
+    parser.add_argument("--require-whole", action="store_true", help="force and verify whole active frames")
+    parser.add_argument("--times", type=Path, help="append the active wall-clock window to this file")
+    parser.add_argument("--run-id", help="unique label for the --times entry (one scenario only)")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("Run on macOS")
@@ -393,21 +415,32 @@ def main():
         parser.error(f"Not an executable file: {args.binary}")
     if args.active_seconds <= 0:
         parser.error("--active-seconds must be positive")
+    if args.times and (not args.run_id or len(args.scenarios) != 1 or re.search(r"\s", args.run_id)):
+        parser.error("--times requires one scenario and a --run-id without spaces")
     binary = args.binary.resolve()
     results = []
     meter = ProcessMeter()
     with tempfile.TemporaryDirectory(prefix="sheet-canvas-") as folder:
         for scenario in args.scenarios:
             data = Path(folder) / scenario
+            active_window = [] if args.times else None
             try:
                 result = dict(scenario=scenario, active_workload="stationary" if scenario.endswith("-idle") else scenario,
                               **run_window(binary, scenario, data, meter, frontmost=args.frontmost,
-                                           active_seconds=args.active_seconds))
+                                           active_seconds=args.active_seconds, require_whole=args.require_whole,
+                                           active_window=active_window))
                 if args.metal_trace:
                     result["metal_trace"] = run_window(binary, scenario, data.with_name(scenario + "-trace"), meter, trace=True)
             except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ET.ParseError) as error:
+                if args.times:
+                    with args.times.open("a") as times:
+                        print(f"FAIL {args.run_id}", file=times)
                 sys.exit(f"{scenario}: {error}")
             finally:
+                if active_window:
+                    with args.times.open("a") as times:
+                        for event, stamp in zip(("start", "end"), active_window):
+                            print(f"{event} {args.run_id} {stamp}", file=times)
                 if args.raw_dir:
                     target = args.raw_dir / scenario
                     target.mkdir(parents=True, exist_ok=True)
