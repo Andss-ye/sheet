@@ -1472,6 +1472,13 @@ fn main() {
         eprintln!("Could not load the {} app icon: {error}", prefs.app_icon.name());
     }
     let options = rune::WindowOptions::default().transparent(cfg!(target_os = "macos")).blur_policy(rune::BlurPolicy::Auto);
+    #[cfg(target_os = "macos")]
+    let options = {
+        let opaque = std::env::var_os("SHEET_DIAG_OPAQUE").is_some_and(|value| value == "1");
+        let no_shadow = std::env::var_os("SHEET_DIAG_NO_SHADOW").is_some_and(|value| value == "1");
+        let options = options.transparent(!opaque);
+        if no_shadow { options.macos(|m| m.shadow(false)) } else { options }
+    };
     let titlebar = rune::Titlebar::new(48.);
     #[cfg(target_os = "macos")]
     let titlebar = titlebar.traffic_lights(18., 17.);
