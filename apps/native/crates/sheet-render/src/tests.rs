@@ -318,6 +318,47 @@ fn near(p: &image::Rgba<u8>, want: [u8; 3]) -> bool {
     p.0[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 8)
 }
 
+#[test]
+fn foreground_blur_cache_requires_children_to_fit_the_group() {
+    let cached = |content| {
+        let markup = format!("<main style='position:absolute;left:-1000px;width:100px;height:100px;filter:blur(4px)'>{content}</main>");
+        let empty = Document::empty("blur", "Blur", 0.0);
+        let plan = empty.import_html(&markup, sheet_model::html::Target::Append { parent: None }).unwrap();
+        let doc = empty.apply(&sheet_model::Transaction::new("Blur group", plan.operations)).unwrap().document;
+        let images = no_images();
+        let (styled, layout) = lay_out(&doc, &None, images);
+        let frames = Frames::default();
+        let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images, media: &frames, skip: None, scale: 1.0 };
+        let root = layout.boxes[0].children[0];
+        paint.boxed(root, [0.0, 0.0], &|_| None).unwrap().vis_flags.cache()
+    };
+    assert!(cached(""));
+    assert!(cached("<div style='position:absolute;left:10px;top:10px;width:20px;height:20px;background:red'></div>"));
+    assert!(!cached("<div style='position:absolute;left:1020px;top:10px;width:20px;height:20px;background:red'></div>"));
+}
+
+#[test]
+fn box_pixels_draws_only_the_requested_box_at_its_own_origin() {
+    let empty = Document::empty("raster", "Raster", 0.0);
+    let markup = "<main style='width:100px;height:100px;background:blue'></main>+        <aside style='position:absolute;left:26px;top:18px;width:12px;height:10px;background:#ff000080'></aside>";
+    let plan = empty.import_html(markup, sheet_model::html::Target::Append { parent: None }).unwrap();
+    let doc = empty.apply(&sheet_model::Transaction::new("Boxes", plan.operations)).unwrap().document;
+    let (styled, layout) = lay_out(&doc, &None, no_images());
+    let root = layout.boxes[0].children[1];
+    let draw = |root, scale| capture::box_pixels(&doc, &styled, &layout, no_images(), root, false, scale);
+    assert!(draw(usize::MAX, 2.0).is_none());
+    assert!(draw(root, 0.0).is_none());
+    assert!(draw(root, 4096.0).is_none());
+    let Some(raster) = draw(root, 2.0) else {
+        assert!(std::env::var_os("RUNE_ALLOW_NO_GPU").is_some(), "expected a GPU raster");
+        return;
+    };
+    assert_eq!(raster.size(), (24, 20));
+    let rgba = raster.rgba();
+    assert!(near(&image::Rgba(rgba[..4].try_into().unwrap()), [255, 0, 0]));
+    assert!(rgba[3].abs_diff(128) <= 1);
+}
+
 /// GPU tests skip on machines without an adapter, as Rune's own do.
 fn capture_or_skip(doc: Document, o: &CaptureOptions<'_>) -> Option<Captured> {
     match capture(Arc::new(doc), o) {
