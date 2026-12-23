@@ -1485,7 +1485,11 @@ fn main() {
         .max_native_materials(12);
     #[cfg(target_os = "linux")]
     let app = app.app_id(if cfg!(debug_assertions) { "design.sheet.dev" } else { "design.sheet" });
-    let app = app.compositor(lens::SheetCompositor::new(lens::ON && settings::LIQUID_GLASS_SETTING));
+    let app = if sheet_shaders::gpu::cpu_only() {
+        app
+    } else {
+        app.compositor(lens::SheetCompositor::new(lens::ON && settings::LIQUID_GLASS_SETTING))
+    };
     #[cfg(target_os = "macos")]
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]
