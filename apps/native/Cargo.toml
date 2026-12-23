@@ -52,13 +52,13 @@ sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
-rune = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034", features = ["native-file-dialog"] }
-rune-host = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034", default-features = false }
-rune-window = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034" }
-rune-staging = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034" }
-rune-kit-core = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
-rune-fx = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034" }
-rune-update = { git = "https://github.com/Andss-ye/rune", rev = "bfbeed69704bc2a0fd48c224dd5e7db2017c9034" }
+rune = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5", features = ["native-file-dialog"] }
+rune-host = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5", default-features = false }
+rune-window = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5" }
+rune-staging = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5" }
+rune-kit-core = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
+rune-fx = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5" }
+rune-update = { git = "https://github.com/Andss-ye/rune", rev = "ba99fa94182a6ecb226ccae2bceb2a25fd281fb5" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
