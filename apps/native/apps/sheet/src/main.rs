@@ -56,6 +56,7 @@ mod updates;
 mod update_toast;
 mod sound;
 mod lens;
+mod shader_view;
 mod theme;
 mod variables;
 mod widgets;
@@ -134,8 +135,6 @@ pub struct App {
     /// Where text inputs bind when the screen they were built for has gone (a stale handler).
     pub scratch: TextEdit,
     pub scratch_text: TextEdit,
-    /// Draws live shaders for whichever design is open.
-    pub player: sheet_shaders::Player,
     /// Decoded images (assets, data URLs, remote), shared by the browser and the editor.
     pub images: sheet_render::Images,
     pub prefs: settings::Prefs,
@@ -213,14 +212,13 @@ impl App {
     fn from_startup((startup, db): (Startup, Result<Db, String>), headless: bool) -> App {
         let Startup { path, prefs_file, prefs, .. } = startup;
         let images = sheet_render::Images::new(asset_source(path.clone()), true);
-        let player = sheet_shaders::Player::spawn();
         // One folder per database file, so a copy (`SHEET_DATA_DIR`, a test db) beside the
         // real one never reads or replaces its thumbnails.
         let thumbs = (path.as_os_str() != ":memory:").then(|| match path.file_stem().and_then(|s| s.to_str()) {
             Some(stem) if path.file_name().is_some_and(|n| n != "sheet.db") => path.with_file_name(format!("thumbnails-{stem}")),
             _ => path.with_file_name("thumbnails"),
         });
-        let mut home = Home::new(images.clone(), player.clone(), thumbs.clone());
+        let mut home = Home::new(images.clone(), thumbs.clone());
         match &db {
             Ok(db) => {
                 home.refresh(db);
@@ -275,7 +273,6 @@ impl App {
             theme_choice: prefs.theme,
             scratch: TextEdit::new(""),
             scratch_text: TextEdit::new(""),
-            player,
             images,
             prefs,
             #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -416,16 +413,15 @@ impl App {
             return;
         }
         self.with_editor(|e, db| e.save_cameras(db));
-        let App { db, background, images, player, last_db_stamp, .. } = self;
+        let App { db, background, images, last_db_stamp, .. } = self;
         let Ok(db) = db else { return };
         let opened = match background.iter().position(|e| e.design.id == id) {
             Some(k) => {
                 let mut ed = background.remove(k);
                 ed.reactivated();
-                // It missed agents' writes and its shaders while it was behind.
+                // It missed agents' writes while it was behind.
                 ed.observe_agents(&self.presence, sheet_db::now_ms());
                 ed.reload_external(db);
-                // The player drew another screen meanwhile: hand it this one's plan again.
                 ed.sync_shaders();
                 if !(ed.refresh_branches(db) & ed.refresh_comments(db)) {
                     *last_db_stamp = None;
@@ -440,7 +436,7 @@ impl App {
                 };
                 // Images only the closed screen used are dropped once the design is laid out.
                 let imgs = if self.headless { images.inline_local() } else { images.clone() };
-                let mut ed = images.sweep(|| Editor::open_with_collapsed(summary, doc, player.clone(), imgs, collapsed));
+                let mut ed = images.sweep(|| Editor::open_with_collapsed(summary, doc, imgs, collapsed));
                 if let Some(msg) = collapsed_err {
                     ed.status = Some(msg);
                 }
@@ -500,15 +496,13 @@ impl App {
         self.menu = None;
         self.external_edits.park();
         self.with_editor(|e, db| e.save_cameras(db));
-        let mut home = self.parked_home.take().unwrap_or_else(|| Home::new(self.images.clone(), self.player.clone(), self.thumbs.clone()));
+        let mut home = self.parked_home.take().unwrap_or_else(|| Home::new(self.images.clone(), self.thumbs.clone()));
         if let Ok(db) = &self.db {
             // Retry on the next Home poll if another process holds the writer.
             let _ = db.try_clear_editor_focus();
             home.refresh(db);
             home.build_previews(db, std::time::Duration::from_millis(12));
         }
-        // The editor's shader jobs replaced the thumbnails' stills; ask for them again.
-        home.sync_shaders();
         if let Screen::Editor(mut ed) = std::mem::replace(&mut self.screen, Screen::Home(home)) {
             ed.park();
             self.background.push(ed);
@@ -1016,9 +1010,7 @@ fn with_window_input(app: rune::App<App>) -> rune::App<App> {
         .on_modifiers(|s, mods, _| {
             s.zoom_alt = mods.alt;
         })
-        .on_visibility(|s, visible, _| s.player.set_live_visibility(visible))
         .on_focus(|s, focused, _| {
-            s.player.refresh_visibility();
             #[cfg(target_os = "macos")]
             if let Some(updates) = &mut s.updates {
                 updates.service.set_app_focused(focused);
@@ -1493,12 +1485,7 @@ fn main() {
         .max_native_materials(12);
     #[cfg(target_os = "linux")]
     let app = app.app_id(if cfg!(debug_assertions) { "design.sheet.dev" } else { "design.sheet" });
-    // On macOS, chrome over Sheet's own content is liquid glass drawn in the window.
-    let app = if lens::ON && settings::LIQUID_GLASS_SETTING {
-        app.compositor(lens::GlassCompositor::default())
-    } else {
-        app
-    };
+    let app = app.compositor(lens::SheetCompositor::new(lens::ON && settings::LIQUID_GLASS_SETTING));
     #[cfg(target_os = "macos")]
     let app = menu::install_file_menu(app);
     #[cfg(target_os = "macos")]
@@ -1530,8 +1517,6 @@ fn main() {
                 }
             }
             state.check_release_at_launch();
-            let window = handle.clone();
-            state.player.observe_window(move || window.is_visible() && window.is_minimized() != Some(true));
             let activity = handle.clone();
             state.presence.on_change(move || activity.wake());
             let layout = handle.clone();

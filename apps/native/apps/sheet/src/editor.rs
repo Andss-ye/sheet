@@ -208,9 +208,7 @@ pub struct Editor {
     pub icon_query: TextEdit,
     /// What the Icons tab shows: every library, one, or the design's own SVG icons.
     pub icon_filter: IconFilter,
-    /// Draws the shaders on screen; its frames are what the canvas shows for them.
-    pub player: sheet_shaders::Player,
-    pub shader_frames: sheet_render::Frames,
+    pub(crate) live_shaders: crate::shader_view::LiveShaders,
     pub(crate) frame_cache: crate::frame_cache::FrameCache,
     /// Decoded images, shared with the app; `images_seen` is the generation laid out last.
     pub images: sheet_render::Images,
@@ -257,9 +255,6 @@ pub struct Editor {
     /// Text being edited in place on the canvas.
     pub canvas_text: Option<CanvasText>,
     parked: bool,
-    /// What the shader player was last told (layout version, gallery open, each box's scale and
-    /// stillness); `sync_shaders` skips repeats. `None` makes the next call send it again.
-    shader_plan: Option<(u64, bool, Vec<(f32, bool)>)>,
     /// Bumped on every full layout; the canvas memoizes each top-level frame on it. Starts at
     /// a value no other editor used, so a reopened design never matches an old memo.
     pub canvas_gen: u64,
@@ -271,8 +266,6 @@ pub struct Editor {
     pub live_base: Option<(Arc<StyledTree>, Arc<Layout>)>,
     pub live_root: Option<NodeId>,
     pub live_gen: u64,
-    /// The page's shader boxes (id, page rect, shader, params) for a layout version.
-    pub shader_boxes: (u64, Vec<(NodeId, [f32; 4], &'static sheet_shaders::Shader, sheet_shaders::Params)>),
     pub review: Option<Review>,
     /// Where a dragged layer would land: the row under the pointer and the zone, or `None` with
     /// the pointer past the last row (the page's top level).
@@ -822,11 +815,11 @@ pub(crate) fn fmt_px(v: f32) -> String {
 }
 
 impl Editor {
-    pub fn open(design: DesignSummary, doc: impl Into<Arc<Document>>, player: sheet_shaders::Player, images: sheet_render::Images) -> Editor {
-        Self::open_with_collapsed(design, doc, player, images, HashSet::new())
+    pub fn open(design: DesignSummary, doc: impl Into<Arc<Document>>, images: sheet_render::Images) -> Editor {
+        Self::open_with_collapsed(design, doc, images, HashSet::new())
     }
 
-    pub fn open_with_collapsed(design: DesignSummary, doc: impl Into<Arc<Document>>, player: sheet_shaders::Player, images: sheet_render::Images, collapsed: HashSet<NodeId>) -> Editor {
+    pub fn open_with_collapsed(design: DesignSummary, doc: impl Into<Arc<Document>>, images: sheet_render::Images, collapsed: HashSet<NodeId>) -> Editor {
         let doc = doc.into();
         let page = None;
         // Read before laying out: an image finishing during layout still counts as news.
@@ -893,8 +886,7 @@ impl Editor {
             components_collapsed: false,
             icon_query: TextEdit::new(""),
             icon_filter: IconFilter::All,
-            player,
-            shader_frames: sheet_render::Frames::default(),
+            live_shaders: Default::default(),
             frame_cache: Default::default(),
             images_seen,
             layout_awaits,
@@ -925,13 +917,11 @@ impl Editor {
             export_embed_fonts: false,
             canvas_text: None,
             parked: false,
-            shader_plan: None,
             canvas_gen: next_canvas_epoch(),
             frame_gens: HashMap::new(),
             live_base: None,
             live_root: None,
             live_gen: 0,
-            shader_boxes: (0, Vec::new()),
             review: None,
             layer_drop: None,
             page_edit: None,
@@ -1002,74 +992,15 @@ impl Editor {
         ed
     }
 
-    /// Tells the player which shaders are on screen: every shader box on the page, and the
-    /// gallery's tiles while the Shaders tab is open.
-    ///
-    /// Each box draws at the resolution the camera shows it (a power-of-two step of the zoom,
-    /// at most 2 device pixels per px). Boxes off screen hold a still frame. The moving ones
-    /// share a pixel budget per frame, so a page of large shaders can't saturate the GPU and
-    /// starve the canvas. Cheap to call on every camera move: the player is only told when
-    /// the plan changes.
     pub fn sync_shaders(&mut self) {
-        /// Device pixels the moving shaders may draw per frame, together.
-        const MOVING_BUDGET: f32 = 2.5e6;
-        if self.parked { return; }
-        let zoom_scale = (2.0 * self.zoom).log2().ceil().exp2().clamp(0.25, 2.0);
-        let view = self.padded_view();
-        // The shader boxes change only with the layout; the camera moves far more often.
-        if self.shader_boxes.0 != self.version {
-            let mut boxes = Vec::new();
-            for b in self.layout.boxes.iter().filter(|b| !b.anonymous) {
-                let node = &self.styled.nodes[b.styled];
-                if !node.attributes.contains_key(sheet_shaders::NAME_ATTRIBUTE) { continue; }
-                let Some(id) = node.node_id() else { continue };
-                if let Some((shader, params)) = sheet_shaders::info(self.doc.nodes.get(id)) {
-                    boxes.push((id.to_owned(), b.rect, shader, params));
-                }
-            }
-            self.shader_boxes = (self.version, boxes);
+        if !self.parked && !sheet_shaders::gpu::cpu_only() {
+            let view = self.padded_view();
+            self.live_shaders.sync(self.version, &self.layout, &self.styled, &self.doc, self.zoom, view);
         }
-        let on_screen = |[x, y, w, h]: [f32; 4]| {
-            view.is_none_or(|[x0, y0, x1, y1]| x + w >= x0 && x <= x1 && y + h >= y0 && y <= y1)
-        };
-        let boxes = &self.shader_boxes.1;
-        let gallery = self.left == LeftTab::Shaders && (!cfg!(target_os = "macos") || self.left_open);
-        let moving: f32 = boxes.iter().filter(|(_, rect, ..)| on_screen(*rect))
-            .map(|(_, [_, _, w, h], ..)| w * h * zoom_scale * zoom_scale).sum();
-        let active_scale = if moving > MOVING_BUDGET {
-            // Snap the shared factor to eighths so small layout changes don't redraw everything.
-            let factor = ((MOVING_BUDGET / moving).sqrt() * 8.0).floor().max(1.0) / 8.0;
-            (zoom_scale * factor).max(0.25)
-        } else {
-            zoom_scale
-        };
-        // Offscreen frames only serve as a placeholder until the camera reaches them.
-        let quality = |rect| if on_screen(rect) { (active_scale, false) } else { (0.25, true) };
-        // Keys, sizes and params follow the layout version. Camera moves usually keep
-        // this plan, including gallery defaults, entirely unchanged.
-        if let Some((version, show_gallery, plan)) = &self.shader_plan
-            && *version == self.version && *show_gallery == gallery
-            && plan.iter().copied().eq(boxes.iter().map(|(_, rect, ..)| quality(*rect)))
-        {
-            return;
-        }
-        let plan: Vec<_> = boxes.iter().map(|(_, rect, ..)| quality(*rect)).collect();
-        let mut jobs = Vec::with_capacity(boxes.len() + if gallery { sheet_shaders::all().len() } else { 0 });
-        for ((id, [_, _, w, h], shader, params), &(scale, still)) in boxes.iter().zip(&plan) {
-            jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Node(id.clone()), shader, params: params.clone(), size: (*w, *h), scale, still });
-        }
-        if gallery {
-            for shader in sheet_shaders::all() {
-                jobs.push(sheet_shaders::Job { key: sheet_shaders::JobKey::Gallery(&shader.name), shader, params: shader.defaults(), size: GALLERY_TILE, scale: 2.0, still: false });
-            }
-        }
-        self.shader_plan = Some((self.version, gallery, plan));
-        self.shader_frames = self.player.set_jobs(jobs);
     }
 
     pub fn set_left(&mut self, tab: LeftTab) {
         self.left = tab;
-        self.sync_shaders();
     }
 
     pub fn inspector_open(&self) -> bool {
@@ -2283,8 +2214,7 @@ impl Editor {
             .collect()
     }
 
-    /// Parked tabs keep their editable state. The player belongs to the visible
-    /// screen, which will produce fresh pixel handles when the tab is restored.
+    /// Parked tabs keep their editable state.
     pub fn park(&mut self) {
         self.text_field_focused = false;
         self.frame_cache.clear();
@@ -2293,11 +2223,6 @@ impl Editor {
         self.agent_motion.clear();
         self.agent_motion.land();
         self.parked = true;
-        self.shader_plan = None;
-        if !self.shader_frames.is_empty() {
-            self.shader_frames = sheet_render::Frames::default();
-            self.canvas_gen += 1;
-        }
     }
 
     /// Another tab may have replaced the shared selection while this one was parked.
@@ -5145,7 +5070,7 @@ mod tests {
         let Ok(db) = Db::in_memory() else { panic!("db") };
         let Ok(d) = db.create("Test") else { panic!("create") };
         let Ok(rec) = db.get(&d.id) else { panic!("get") };
-        let ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
+        let ed = Editor::open(rec.summary, rec.document, sheet_render::Images::default());
         (db, ed)
     }
 
@@ -5347,7 +5272,7 @@ mod tests {
         ed.set_camera([120.0, -40.0], 2.0);
         ed.save_cameras(&db);
         let Ok(rec) = db.get(&ed.design.id) else { panic!("get") };
-        let mut again = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
+        let mut again = Editor::open(rec.summary, rec.document, sheet_render::Images::default());
         again.viewport = [0.0, 0.0, 800.0, 600.0];
         again.load_collapsed(&db);
         again.load_cameras(&db);
@@ -5452,7 +5377,7 @@ mod tests {
         rusqlite::Connection::open(&path).expect("db")
             .execute("UPDATE design_draft SET proposed_name='Billing' WHERE id=?1", [&draft.id]).expect("import rename");
         let rec = db.get(id).expect("get");
-        let mut ed = Editor::open(rec.summary, rec.document, sheet_shaders::Player::spawn(), sheet_render::Images::default());
+        let mut ed = Editor::open(rec.summary, rec.document, sheet_render::Images::default());
         ed.switch_branch(&db, Some(&draft.id));
         let (send, done) = std::sync::mpsc::channel();
         ed.checkout = crate::repository::Checkout::Checking(done);

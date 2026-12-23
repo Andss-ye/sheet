@@ -1247,7 +1247,6 @@ mod tests {
         let mut ed = Editor::open(
             record.summary,
             record.document,
-            sheet_shaders::Player::spawn(),
             sheet_render::Images::default(),
         );
         ed.drop_text(&db, [20.0, 50.0], "Brush café feels bright");

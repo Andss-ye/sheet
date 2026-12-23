@@ -74,7 +74,6 @@ pub struct Home {
     pub previews: HashMap<String, Thumb>,
     pub error: Option<String>,
     pub images: sheet_render::Images,
-    pub player: sheet_shaders::Player,
     /// The tile under the pointer (`tile/<id>`), which lifts.
     pub hovered: Option<String>,
     /// The design "Delete" is asking about, while its confirmation shows.
@@ -90,8 +89,8 @@ pub struct Home {
 }
 
 impl Home {
-    pub fn new(images: sheet_render::Images, player: sheet_shaders::Player, thumbs: Option<PathBuf>) -> Home {
-        Home { designs: Vec::new(), by_name: false, list_view: false, previews: HashMap::new(), error: None, images, player, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
+    pub fn new(images: sheet_render::Images, thumbs: Option<PathBuf>) -> Home {
+        Home { designs: Vec::new(), by_name: false, list_view: false, previews: HashMap::new(), error: None, images, hovered: None, confirm_delete: None, thumbs, by_name_order: Default::default(), preview_range: 0..0, grid_version: 0, loader: Default::default() }
     }
 
     fn design_at(&self, i: usize) -> Option<&DesignHead> {
@@ -176,10 +175,6 @@ impl Home {
         self.preview_designs().any(|d| self.previews.get(&d.id).is_some_and(|t| t.awaiting.is_some()))
     }
 
-    /// Thumbnails are images; the file list runs no live shaders, so the player stops.
-    pub fn sync_shaders(&mut self) {
-        self.player.set_jobs(Vec::new());
-    }
 }
 
 /// A kept thumbnail's file, by the design's revision and the asset `stamp` it was drawn
@@ -593,7 +588,7 @@ mod tests {
     use std::time::Instant;
 
     fn home_with(db: &sheet_db::Db) -> Home {
-        let mut home = Home::new(sheet_render::Images::default(), sheet_shaders::Player::spawn(), None);
+        let mut home = Home::new(sheet_render::Images::default(), None);
         home.refresh(db);
         home
     }

@@ -181,7 +181,6 @@ impl Command {
                 if let Some(e) = s.editor_mut() {
                     e.left_open = !e.left_open;
                     e.prefer_layers = e.left_open;
-                    e.sync_shaders();
                 }
             }
             ToggleInspector => {

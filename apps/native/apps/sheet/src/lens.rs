@@ -7,6 +7,8 @@
 //! the glass is, how much it leans toward its own shade (so text on it stays readable) and
 //! which grey that shade is. Other platforms never mount a slot and keep their flat chrome.
 
+use std::time::Instant;
+
 use rune::compose::{Compositor, DeviceKey, EffectSlot, Frame};
 use rune::render::{EffectPhase, EffectSite};
 use rune::wgpu;
@@ -104,45 +106,75 @@ fn shape(slot: &EffectSlot<'_>) -> Shape {
     Shape::rounded(x, y, w, h, radius)
 }
 
-/// Mounts chrome lenses on macOS; elsewhere the UI draws as Rune renders it.
-#[derive(Default)]
-pub struct GlassCompositor {
+pub struct SheetCompositor {
+    glass: bool,
+    start: Instant,
+    animated: bool,
+    shaders: sheet_shaders::direct::Renderer,
     key: Option<(DeviceKey, wgpu::TextureFormat)>,
     fx: Option<FxRenderer>,
 }
 
-impl Compositor<App> for GlassCompositor {
+impl SheetCompositor {
+    pub fn new(glass: bool) -> Self {
+        Self { glass, start: Instant::now(), animated: false, shaders: Default::default(), key: None, fx: None }
+    }
+}
+
+impl Compositor<App> for SheetCompositor {
     fn animating(&self) -> bool {
+        self.animated
+    }
+
+    fn draws_own(&self) -> bool {
         false
     }
 
     fn release_gpu(&mut self) {
-        *self = Self::default();
+        self.animated = false;
+        self.key = None;
+        self.fx = None;
+        self.shaders = Default::default();
     }
 
     fn render(&mut self, frame: &mut Frame<'_, App>) {
         let key = (frame.device_key(), frame.format);
         if self.key != Some(key) {
             self.fx = None;
+            self.shaders = Default::default();
             self.key = Some(key);
         }
+        self.animated = false;
+        if frame.rt.effect_slots().next().is_none() {
+            frame.draw_ui();
+            return;
+        }
+        frame.prepare_ui();
         let (device, queue, size, format) = (frame.device, frame.queue, frame.size, frame.format);
         let mut at = Vec::new();
         let mut layers = Vec::new();
         let mut placements = Vec::new();
-        if ON {
+        if self.glass {
             for slot in frame.rt.effect_slots().filter(|slot| slot.scale > 0.0 && slot.mark == LENS) {
                 at.push(slot.index);
                 layers.push(Fx::lens(lens(slot.data)).on(shape(&slot)));
                 placements.push(FxSlot::default().scale(slot.scale).clip(slot.instance.clip, slot.instance.fade));
             }
         }
-        let rt = &mut *frame.rt;
+        let rt = &*frame.rt;
         let clear = rt.clear_color();
-        frame.ui.set_fade_stops(rt.fade_stops());
-        frame.ui.prepare(device, queue, &mut rt.text.atlas, &rt.instances, size);
+        let editor = rt.state.editor();
+        let elapsed = self.start.elapsed().as_secs_f32();
+        let shaders = &mut self.shaders;
+        let animated = &mut self.animated;
+        let mut draw_shader = |pass: &mut wgpu::RenderPass<'_>, site: &EffectSite<'_>| {
+            let Some(mut input) = editor.and_then(|ed| ed.live_shaders.input(site.mark, site.data))
+                .or_else(|| crate::shader_view::gallery_input(site.mark, site.data)) else { return };
+            input.still |= rt.state.headless;
+            *animated |= shaders.draw(device, queue, pass, site, input, elapsed);
+        };
         if layers.is_empty() {
-            frame.ui.draw(frame.encoder, frame.target, clear);
+            frame.ui.draw_with(frame.encoder, frame.target, clear, &mut draw_shader);
             return;
         }
         let fx = self.fx.get_or_insert_with(|| {
@@ -159,7 +191,10 @@ impl Compositor<App> for GlassCompositor {
             &placements,
         );
         frame.ui.draw_with_backdrop(frame.encoder, frame.target, clear, &mut |phase, site: &EffectSite<'_>| {
-            let Ok(k) = at.binary_search(&site.index) else { return };
+            let Ok(k) = at.binary_search(&site.index) else {
+                if let EffectPhase::Draw(pass) = phase { draw_shader(pass, site); }
+                return;
+            };
             match phase {
                 EffectPhase::Backdrop(enc) => {
                     if let Some(backdrop) = site.backdrop {

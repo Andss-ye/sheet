@@ -210,9 +210,7 @@ fn toggle_layers(s: &mut App, tx: &mut Tx, open: bool) {
     let Some(ed) = s.editor_mut() else { return };
     ed.left_open = !open;
     ed.prefer_layers = !open;
-    if open {
-        ed.sync_shaders();
-    } else {
+    if !open {
         ed.set_left(LeftTab::Layers);
         if let Some(id) = ed.selected.clone() { super::navigation::reveal_row(ed, &id, tx); }
     }
@@ -591,13 +589,13 @@ mod tests {
         crate::workflow_tests::show_layers(&mut rt);
         rt.click("left-tabs/shaders");
         rt.frame(0.25);
-        assert!(rt.state.editor().expect("editor").shader_frames.is_empty());
+        assert!(!rt.effect_slots().any(|slot| crate::shader_view::gallery_input(slot.mark, slot.data).is_some()));
         rt.click("shader/mesh-gradient");
         rt.frame(0.25);
         let ed = rt.state.editor().expect("editor");
         let id = ed.design.id.clone();
         assert!(sheet_shaders::is_shader(ed.selected.as_ref().and_then(|id| ed.doc.nodes.get(id))));
-        assert!(ed.shader_frames.is_empty());
+        assert!(sheet_render::Media::effect(&ed.live_shaders, ed.selected.as_deref().expect("shader")).is_none());
 
         rt.click("titlebar/home");
         rt.frame(0.25);

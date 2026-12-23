@@ -594,7 +594,7 @@ fn scale_10k() {
             layout: &ed.layout,
             styled: &ed.styled,
             doc: &ed.doc,
-            media: &ed.shader_frames,
+            media: &ed.live_shaders,
             images: &ed.images,
             skip: None,
             scale: 1.0,

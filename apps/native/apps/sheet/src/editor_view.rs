@@ -865,7 +865,7 @@ fn left_panel(t: &Theme, ed: &Editor, keys: &Bindings, width: f32, components_h:
         LeftTab::Layers => ("navigator/layers", col().child(layers(t, ed, keys, page_control)).child(components(t, ed, components_h))),
         LeftTab::Assets => ("navigator/assets", assets(t, ed, width)),
         LeftTab::Icons => ("navigator/icons", icons(t, ed)),
-        LeftTab::Shaders => ("navigator/shaders", shaders(t, ed)),
+        LeftTab::Shaders => ("navigator/shaders", shaders(t)),
     };
     col().w(width).h_full().min_h(0.).child(tabs.mt(8.).mb(8.)).child(sidebars::tab_content(key, body).grow(1.))
 }
@@ -1401,18 +1401,19 @@ fn asset_row(t: &Theme, ed: &Editor, i: usize, columns: usize) -> El {
 }
 
 /// Keep the gallery usable when the CPU painter can't show live shaders.
-fn shaders(t: &Theme, ed: &Editor) -> El {
+fn shaders(t: &Theme) -> El {
     let (w, h) = crate::editor::GALLERY_TILE;
     let mut grid = row().w_full().flex_wrap().gap(8.0).px(12.0).py(12.0);
-    if ed.shader_frames.gallery.is_empty() {
+    let cpu_only = sheet_shaders::gpu::cpu_only();
+    if cpu_only {
         grid = grid.child(label("Shader previews need a compatible GPU. You can still add and edit shaders.", ty::SM, t.muted_fg).wrap().w_full());
     }
-    for shader in sheet_shaders::all() {
+    for (index, shader) in sheet_shaders::all().iter().enumerate() {
         let name = shader.name.clone();
-        let item = if let Some(px) = ed.shader_frames.gallery.get(shader.name.as_str()) {
+        let item = if !cpu_only {
             col().gap(4.0)
                 .child(el().size(w, h).radius(8.0).clip_rounded(8.0).fill(t.well)
-                    .child(el().size(w, h).pixels_fit(px, rune::SurfaceFit::Fill)))
+                    .child(sheet_render::paint::shader_layer(crate::shader_view::gallery_mark(index), w, h, [8.0; 4])))
                 .child(label(shader.label.clone(), ty::XS, t.muted_fg).w(w).truncate())
         } else {
             row().w_full().h(28.).items_center().px(8.).radius(8.).hover(t.hover).felt()
@@ -1990,7 +1991,7 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
         Gesture::Moving { id, .. } | Gesture::Reordering { id, .. } if ed.nested_instance(id) => Some(id.as_str()),
         _ => None,
     };
-    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.shader_frames, images: &ed.images, skip: lifted, scale };
+    let paint = Paint { layout: &layout, styled: &styled, doc: &doc, media: &ed.live_shaders, images: &ed.images, skip: lifted, scale };
     let selected_root = selected.as_deref().and_then(|s| ed.top_root(&layout, s));
     let lifted_root = lifted.and_then(|id| ed.top_root(&layout, id));
     let playing = ed.prototype.as_ref().map(|play| ed.top_root(&layout, &play.current));
