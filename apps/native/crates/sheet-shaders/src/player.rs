@@ -80,7 +80,7 @@ impl Job {
             && self.scale == other.scale
     }
 
-    fn animated(&self) -> bool {
+    pub fn animated(&self) -> bool {
         !self.still && self.params.number("speed") != 0.0
     }
 }

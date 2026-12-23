@@ -1070,7 +1070,7 @@ impl Editor {
         self.shader_plan = Some((self.version, gallery, plan));
         #[cfg(target_os = "macos")]
         if crate::shader_surface::enabled() {
-            self.native_shaders.take_nodes(&mut jobs);
+            self.native_shaders.take_animated_nodes(&mut jobs);
         }
         self.shader_frames = self.player.set_jobs(jobs);
     }

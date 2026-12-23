@@ -56,15 +56,13 @@ impl ShaderSurface {
         draw: Draw<'_>,
         renderer: &mut Renderer,
         encoder: &mut wgpu::CommandEncoder,
-        done: impl FnOnce(GpuFrame) + Send + 'static,
-    ) -> Result<bool, sheet_shaders::RenderError> {
-        if !self.available.swap(false, Ordering::AcqRel) { return Ok(false); }
+    ) -> Result<Option<GpuFrame>, sheet_shaders::RenderError> {
+        if !self.available.swap(false, Ordering::AcqRel) { return Ok(None); }
         let available = self.available.clone();
         let gpu = GpuFrame::from_pixel_buffer(self.buffer.clone()).on_release(move || {
             available.store(true, Ordering::Release);
         });
         renderer.encode(draw, &self.view, encoder)?;
-        encoder.on_submitted_work_done(move || done(gpu));
-        Ok(true)
+        Ok(Some(gpu))
     }
 }
