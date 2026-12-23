@@ -17,6 +17,23 @@ const GAP: f32 = 8.;
 const PILL: f32 = 30.;
 pub(super) const SLIDE: rune::Curve = rune::Curve::tween(0.23, rune::Easing::cubic(0.22, 0.72, 0.22, 1.));
 
+pub(super) fn ablate(category: &str) -> bool {
+    #[cfg(all(feature = "tooling", target_arch = "aarch64"))]
+    {
+        static CATEGORY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        CATEGORY.get_or_init(|| std::env::var("SHEET_BENCH_ABLATE").ok()).as_deref() == Some(category)
+    }
+    #[cfg(not(all(feature = "tooling", target_arch = "aarch64")))]
+    {
+        let _ = category;
+        false
+    }
+}
+
+pub(super) fn without_chrome(element: El) -> El {
+    if ablate("chrome") { element.layer_opacity(0.) } else { element }
+}
+
 pub(super) fn editor_theme(t: Theme) -> Theme {
     let background = Color::srgb(if t.dark { 0x111114 } else { 0xeeeef1 });
     Theme {
@@ -46,7 +63,7 @@ thread_local! {
 }
 
 pub(super) fn dots(t: &Theme, ed: &Editor) -> Option<El> {
-    if ed.prototype.is_some() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
+    if ablate("dots") || ed.prototype.is_some() || ed.stage_rgba().is_some() || (ed.pixel_grid && ed.zoom >= super::PIXEL_GRID_ZOOM) {
         return None;
     }
     // The first dot is centred one pitch before the origin, so the live
@@ -135,8 +152,8 @@ pub(super) fn canvas_controls(t: &Theme, s: &App, ed: &Editor, layout: &Layout, 
         .children(crate::agent_motion::badges(t, ed, available))
         .child(super::zoom_pill(t, ed, &s.prefs.shortcuts))
         .children(layout.inspector.is_none().then(|| inspector_button(t, ed, layout.floating.is_some())));
-    center.child(tools)
-        .children(layout.floating.map(|width| inspector_card(t, s, ed, width, layout.canvas, top + CONTROL + GAP)))
+    center.child(without_chrome(tools))
+        .children(layout.floating.map(|width| without_chrome(inspector_card(t, s, ed, width, layout.canvas, top + CONTROL + GAP))))
 }
 
 /// Keep the tool strip centred on the window until a sidebar would cover it.
@@ -296,20 +313,21 @@ pub(super) fn workspace(t: &Theme, s: &App, ed: &Editor, cx: &mut Cx<App>, layou
     let controls = window_controls(t, s, ed, cx, layout);
     let pane = el().key("canvas-island").grow(1.).min_w(0.).h_full().fill(t.canvas)
         .animated_changes().motion(rune::Spring::NONE).frame_motion(SLIDE).paint_order(1);
-    let center = window_material::raised(t, pane, center.frame_motion(SLIDE));
+    let raised_theme = if ablate("shadow") { Theme { shadow: t.shadow.alpha(0.), ..*t } } else { *t };
+    let center = window_material::raised(&raised_theme, pane, center.frame_motion(SLIDE));
     let mut panels = row().key("editor-panels").w_full().h_full().padding(GUTTER);
     if let Some(width) = layout.layers {
-        panels = panels.child(layers(t, s, ed, width, layout))
-            .child(Sidebar::Layers.divider(t, width, layout.canvas));
+        panels = panels.child(without_chrome(layers(t, s, ed, width, layout)))
+            .child(without_chrome(Sidebar::Layers.divider(t, width, layout.canvas)));
     }
     panels = panels.child(center);
     if let Some(width) = layout.inspector {
-        panels = panels.child(Sidebar::Inspector.divider(t, width, layout.canvas))
-            .child(super::right_panel(t, ed, &s.prefs.shortcuts, width));
+        panels = panels.child(without_chrome(Sidebar::Inspector.divider(t, width, layout.canvas)))
+            .child(without_chrome(super::right_panel(t, ed, &s.prefs.shortcuts, width)));
     }
     el().key("editor-main").w_full().h_full()
         .child(panels)
-        .child(controls)
+        .child(without_chrome(controls))
 }
 
 #[cfg(test)]

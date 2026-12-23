@@ -1169,10 +1169,7 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
         let dock = col().pin(Some(0.0), None, Some(0.0), Some(16.0)).px(8.0).items_center().gap(10.0);
         #[cfg(target_os = "macos")]
         let dock = macos::dock(dock, &layout);
-        center = center
-        .child(guides(t, ed))
-        .children(crate::inspector::text_range_bar(t, ed))
-        .child(dock
+        let dock = dock
             .child(match &ed.status {
                 Some(msg) => toast(t, "status", msg, Notice::of(msg), |s: &mut App| {
                     if let Some(e) = s.editor_mut() {
@@ -1182,7 +1179,13 @@ pub fn view(s: &App, ed: &Editor, cx: &mut Cx<App>) -> El {
                 None => el(),
             })
             .children(stack_zoom.then(|| row().w_full().pr(8.0).justify_end().child(zoom_controls())))
-            .child(toolbar(t, ed, &s.prefs.shortcuts)));
+            .child(toolbar(t, ed, &s.prefs.shortcuts));
+        #[cfg(target_os = "macos")]
+        let dock = macos::without_chrome(dock);
+        center = center
+            .child(guides(t, ed))
+            .children(crate::inspector::text_range_bar(t, ed))
+            .child(dock);
         #[cfg(target_os = "macos")]
         { center = macos::canvas_controls(t, s, ed, &layout, center); }
         #[cfg(not(target_os = "macos"))]
@@ -2323,8 +2326,12 @@ fn canvas(t: &Theme, ed: &Editor, scale: f32, zoom_held: bool, zoom_out: bool, r
     let surface = surface.frame_motion(macos::SLIDE).children(macos::dots(t, ed));
     #[cfg(target_os = "macos")]
     let world = world.instant_changes();
-    surface.child(world)
-        .child(overlay(t, ed, scale))
+    #[cfg(target_os = "macos")]
+    let surface = surface.children((!macos::ablate("world")).then_some(world))
+        .children((!macos::ablate("overlay")).then(|| overlay(t, ed, scale)));
+    #[cfg(not(target_os = "macos"))]
+    let surface = surface.child(world).child(overlay(t, ed, scale));
+    surface
 }
 
 /// Shift toggles at the selection's level, even over a child of the primary

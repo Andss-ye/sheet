@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import statistics
 import struct
@@ -191,6 +192,7 @@ def summarize(rows, interval, metal_rows=None):
     drawables = {tuple(r["drawable"]["size"]) for r in frames if r.get("drawable")}
     result = dict(usage, frames=len(frames), full_redraws=len(full),
                 partial_redraws=len(frames) - len(full), drawable_sizes=sorted(drawables),
+                frame_gap_ms=percentiles((b["t"] - a["t"]) / 1e6 for a, b in zip(frames, frames[1:])),
                 damage_reasons=dict(Counter(r["whole"] or "unspecified" for r in full)),
                 redraw_reasons=dict(Counter(reason for r in frames for reason in r["why"])),
                 stage_ms={stage: percentiles(r[stage] / 1e6 for r in frames if r[stage] is not None)
@@ -201,7 +203,7 @@ def summarize(rows, interval, metal_rows=None):
         result.update(metal_submissions=len(buffers), metal_timed_submissions=len(timed),
                       gpu_exec_ms_per_buffer=percentiles(timed),
                       gpu_exec_ms_per_frame=sum(timed) / len(frames)
-                      if frames and len(timed) == len(buffers) else None)
+                      if frames and buffers and len(timed) == len(buffers) else None)
     return result
 
 
@@ -295,7 +297,7 @@ def first_frame(window, log, meter):
     raise RuntimeError("No frame log; build Sheet with --features tooling,rune/frame-profile")
 
 
-def run_window(binary, scenario, data, meter, trace=False):
+def run_window(binary, scenario, data, meter, trace=False, *, frontmost=False, active_seconds=5):
     data.mkdir()
     env = dict(os.environ, SHEET_DATA_DIR=str(data), RUNE_DIRS_ROOT=str(data / "rune"),
                SHEET_MCP_ADDR="127.0.0.1:0")
@@ -303,19 +305,22 @@ def run_window(binary, scenario, data, meter, trace=False):
     design = seed(binary, env, scenario)
     log, console = data / "frames.jsonl", data / "sheet.log"
     start = 8 if trace else 3
-    events = replay(scenario, start, 4 if trace else 1)
+    cycles = 4 if trace else math.ceil((active_seconds + .3) / 6)
+    events = replay(scenario, start, cycles)
     cmd = [binary, "--scene", "editor"]
     if events:
         script = data / "events.json"
         script.write_text(json.dumps(events))
         cmd.extend(["--window-script", script])
     env.update(SHEET_SCENE_DESIGN=design, RUNE_OPEN_INACTIVE="1", RUNE_FRAME_LOG=str(log))
+    if frontmost:
+        env.pop("RUNE_OPEN_INACTIVE")
     with console.open("w") as output:
         window = subprocess.Popen(cmd, env=env, stdout=output, stderr=subprocess.STDOUT)
         try:
             base = first_frame(window, log, meter)
             active_start = base + int((start + .3) * NS)
-            idle_start = base + (start + (26 if trace else 9)) * NS
+            idle_start = base + (start + (26 if trace else cycles * 6 + 3)) * NS
             if trace:
                 paths = {phase: data / f"{phase}.trace" for phase in ("active", "idle")}
                 meter.wait_until(active_start)
@@ -323,7 +328,7 @@ def run_window(binary, scenario, data, meter, trace=False):
                 meter.wait_until(idle_start)
                 capture_metal(paths["idle"], window.pid)
             else:
-                active = meter.interval(window.pid, active_start, 5)
+                active = meter.interval(window.pid, active_start, active_seconds)
                 idle = meter.interval(window.pid, idle_start, 4)
 
             if window.poll() is not None:
@@ -345,8 +350,9 @@ def run_window(binary, scenario, data, meter, trace=False):
                 if scenario == "live-shaders-idle" and (not result["active"]["frames"]
                                                         or not result["idle"]["frames"]):
                     raise RuntimeError("Live shaders did not draw; check that Sheet is visible")
-                if events and (not result["active"]["frames"]
-                               or rows[-1]["t"] - base < (events[-1]["t"] - .2) * NS):
+                if events and (not result["active"]["frames"] or
+                               (not env.get("SHEET_BENCH_ABLATE")
+                                and rows[-1]["t"] - base < (events[-1]["t"] - .2) * NS)):
                     raise RuntimeError("The replay did not draw to the end; check that Sheet is visible")
                 return result
         finally:
@@ -377,11 +383,16 @@ def main():
     parser.add_argument("--metal-trace", action="store_true",
                         help="capture active and idle submission stats in a separate run using Xcode's xctrace")
     parser.add_argument("--output", type=Path, help="also write the results as a JSON array")
+    parser.add_argument("--raw-dir", type=Path, help="keep replay, console and JSONL logs here")
+    parser.add_argument("--frontmost", action="store_true", help="activate the Sheet benchmark window")
+    parser.add_argument("--active-seconds", type=int, default=5, help="active sample length (default: 5)")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("Run on macOS")
     if not args.binary.is_file() or not os.access(args.binary, os.X_OK):
         parser.error(f"Not an executable file: {args.binary}")
+    if args.active_seconds <= 0:
+        parser.error("--active-seconds must be positive")
     binary = args.binary.resolve()
     results = []
     meter = ProcessMeter()
@@ -390,11 +401,19 @@ def main():
             data = Path(folder) / scenario
             try:
                 result = dict(scenario=scenario, active_workload="stationary" if scenario.endswith("-idle") else scenario,
-                              **run_window(binary, scenario, data, meter))
+                              **run_window(binary, scenario, data, meter, frontmost=args.frontmost,
+                                           active_seconds=args.active_seconds))
                 if args.metal_trace:
                     result["metal_trace"] = run_window(binary, scenario, data.with_name(scenario + "-trace"), meter, trace=True)
             except (OSError, ValueError, RuntimeError, sqlite3.Error, subprocess.SubprocessError, ET.ParseError) as error:
                 sys.exit(f"{scenario}: {error}")
+            finally:
+                if args.raw_dir:
+                    target = args.raw_dir / scenario
+                    target.mkdir(parents=True, exist_ok=True)
+                    for name in ("events.json", "sheet.log", "frames.jsonl", "frames.jsonl.metal.jsonl"):
+                        if (data / name).exists():
+                            shutil.copyfile(data / name, target / name)
             results.append(result)
             print(json.dumps(result), flush=True)
     if args.output:

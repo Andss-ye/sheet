@@ -47,6 +47,13 @@ class CanvasSummaryTests(unittest.TestCase):
         self.assertIsNone(result["gpu_exec_ms_per_frame"])
         metal[1]["gpu_exec_ns"] = 2_000_000
         self.assertEqual(canvas.summarize(rows, (10, 20, {}), metal)["gpu_exec_ms_per_frame"], 3)
+        self.assertIsNone(canvas.summarize(rows, (10, 20, {}), [])["gpu_exec_ms_per_frame"])
+
+    def test_frame_gaps_only_include_pairs_inside_the_sample(self):
+        frame = dict(dict.fromkeys(canvas.STAGES), damage=None, whole=None, why=[])
+        rows = [dict(frame, t=ms * 1_000_000) for ms in (0, 20, 28, 40, 60)]
+        result = canvas.summarize(rows, (20_000_000, 60_000_000, {}))
+        self.assertEqual(result["frame_gap_ms"], {"median": 10.0, "p95": 12.0})
 
 
 class AggregateTests(unittest.TestCase):
