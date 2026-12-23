@@ -188,7 +188,7 @@ pub(crate) fn eligible(paint: &Paint<'_>, root: usize) -> bool {
         let node = &paint.styled.nodes[b.styled];
         if !b.anonymous {
             if let Some(id) = node.node_id()
-                && (paint.media.frame(id).is_some()
+                && (paint.media.effect(id).is_some() || paint.media.frame(id).is_some()
                     || i != root && paint.doc.nodes.get(id).and_then(DeviceFrame::of).is_some())
             {
                 return false;

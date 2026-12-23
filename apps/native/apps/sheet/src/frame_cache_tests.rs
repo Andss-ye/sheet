@@ -53,6 +53,26 @@ fn foreground_blur_requires_an_image_and_excludes_live_media() {
 }
 
 #[test]
+fn effect_slots_keep_an_otherwise_cacheable_frame_live() {
+    let html = "<main style='width:360px;height:230px;overflow:hidden;background:#d8e4f8'>\
+        <aside data-shader='mesh-gradient' style='margin:16px;width:305px;height:172px;backdrop-filter:blur(16px)'>Glass</aside>\
+        </main>";
+    let empty = Document::empty("frame-cache", "Frame Cache", 0.0);
+    let plan = empty.import_html(html, Target::Append { parent: None }).expect("import frame");
+    let doc = empty.apply(&Transaction::new("Frame", plan.operations)).expect("apply frame").document;
+    let images = Images::default();
+    let (styled, layout) = sheet_render::lay_out(&doc, &None, &images);
+    let root = layout.boxes[0].children[0];
+    let child = styled.nodes[layout.boxes[layout.boxes[root].children[0]].styled].node_id().expect("shader id");
+    let mut shaders = crate::shader_view::LiveShaders::default();
+    shaders.sync(0, &layout, &styled, &doc, 1.0, None);
+    assert!(sheet_render::Media::effect(&shaders, child).is_some());
+    let paint = Paint { doc: &doc, styled: &styled, layout: &layout, images: &images, media: &shaders, skip: None, scale: 1.0 };
+    assert!(eligible(&Paint { media: &sheet_render::NoMedia, ..paint }, root));
+    assert!(!eligible(&paint, root));
+}
+
+#[test]
 fn raster_limits_use_rounded_up_device_dimensions() {
     let size = |w, h, scale| raster_size([0.0, 0.0, w, h], scale);
     assert_eq!(size(1024.0, 1024.0, 2.0), Some(4_194_304));
