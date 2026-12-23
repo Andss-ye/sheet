@@ -52,13 +52,13 @@ sheet-server = { path = "crates/sheet-server" }
 sheet-setup = { path = "crates/sheet-setup" }
 sheet-updates = { path = "crates/sheet-updates" }
 
-rune = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", features = ["native-file-dialog"] }
-rune-host = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false }
-rune-window = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
-rune-staging = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
-rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
-rune-fx = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
-rune-update = { git = "https://github.com/anomalyco/rune", rev = "af5ce6e7c3c487d66afcb47040914f4d8419bacd" }
+rune = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b", features = ["native-file-dialog"] }
+rune-host = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b", default-features = false }
+rune-window = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b" }
+rune-staging = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b" }
+rune-kit-core = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b", default-features = false, features = ["code-editor", "extra-widgets", "syntax"] }
+rune-fx = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b" }
+rune-update = { git = "https://github.com/Andss-ye/rune", rev = "eb86f61d249bb52c6fd3525acad7ac317f79450b" }
 taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "block_layout", "content_size"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
